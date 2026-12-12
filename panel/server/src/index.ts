@@ -126,6 +126,7 @@ import { CURRENT_VERSION, versionInfo, ensureChecked, checkForUpdate, startUpdat
 import { triggerSelfUpdate } from './self-update.js';
 import { GiB, MiB, readBody, receiveFile, spoolUpload, cleanSpoolDir, type Spooled } from './upload.js';
 import { appendInstanceLog, readInstanceLog, appendPanelLog, readPanelLog, pruneOldLogs, filterSince, rangeToMs, DIAG_RANGES } from './logs.js';
+import { registerAgentRoutes } from './agent.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -2023,6 +2024,17 @@ function wsRejectThrottled(id: string, reason: string): boolean {
   }
   return false;
 }
+
+// Agent 受控桌面原语（默认只读；路由在 app.ready() 前注册）。
+// 输入类动作额外要求 WOC_AGENT_ALLOW_INPUT=1，且检测到真人操作桌面时拒绝。
+registerAgentRoutes(app, {
+  isHumanActive: (id: string) => {
+    if (activeVncViewerCount(id) > 0) return true;
+    const h = controlHolders.get(id);
+    return !!h && Date.now() - h.at <= CONTROL_TTL;
+  },
+  activeViewerCount: (id: string) => activeVncViewerCount(id),
+});
 
 await app.ready();
 

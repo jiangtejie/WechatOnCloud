@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import hmac
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
+
+from .config import Config, load_config
+from .schemas import ResolveRequest, TaskCreate
+from .store import Conflict, DuplicateTask, Task, TaskStore
+
+
+def _serialize(task: Task) -> dict[str, Any]:
+    return {
+        'taskId': task.id,
+        'idempotencyKey': task.idempotency_key,
+        'account': task.account,
+        'contact': task.contact,
+        'contactNorm': task.contact_norm,
+        'kind': task.kind,
+        'payload': task.payload,
+        'state': task.state,
+        'dryRun': task.dry_run,
+        'attempts': task.attempts,
+        'leaseUntil': task.lease_until,
+        'workerId': task.worker_id,
+        'lastStep': task.last_step,
+        'failReason': task.fail_reason,
+        'sendAttempted': task.send_attempted,
+        'callbackUrl': task.callback_url,
+        'createdAt': task.created_at,
+        'updatedAt': task.updated_at,
+    }
+
+
+def create_app(config: Config | None = None) -> FastAPI:
+    cfg = config or load_config()
+    store = TaskStore(cfg.db_path, cfg.max_attempts)
+    store.init()
+    app = FastAPI(title='woc-executor', version='0.1.0')
+    app.state.store = store
+    app.state.config = cfg
+
+    def auth(authorization: str | None = Header(default=None)) -> None:
+        if not cfg.api_token:
+            raise HTTPException(status_code=503, detail='WOC_EXECUTOR_TOKEN 未配置')
+        expected = f'Bearer {cfg.api_token}'
+        if not authorization or not hmac.compare_digest(authorization, expected):
+            raise HTTPException(status_code=401, detail='unauthorized')
+
+    @app.get('/health')
+    def health() -> dict[str, Any]:
+        return {'ok': True, 'workerId': cfg.worker_id, 'queue': store.stats()}
+
+    @app.post('/tasks', status_code=202, dependencies=[Depends(auth)])
+    def create_task(req: TaskCreate) -> Any:
+        try:
+            task = store.create_task(req)
+        except DuplicateTask as exc:
+            return JSONResponse(
+                status_code=409,
+                content={'error': 'DUPLICATE_IDEMPOTENCY_KEY', 'taskId': exc.task_id},
+            )
+        return {'taskId': task.id, 'state': task.state}
+
+    @app.get('/tasks', dependencies=[Depends(auth)])
+    def list_tasks(
+        state: str | None = Query(default=None),
+        account: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        allowed = {'pending', 'running', 'verified', 'sent', 'failed', 'manual', 'cancelled'}
+        if state and state not in allowed:
+            raise HTTPException(status_code=400, detail='非法 state')
+        return {'tasks': [_serialize(t) for t in store.list_tasks(state=state, account=account, limit=limit)]}
+
+    @app.get('/tasks/{task_id}', dependencies=[Depends(auth)])
+    def get_task(task_id: str) -> dict[str, Any]:
+        task = store.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail='任务不存在')
+        return _serialize(task)
+
+    @app.post('/tasks/{task_id}/cancel', dependencies=[Depends(auth)])
+    def cancel_task(task_id: str) -> dict[str, Any]:
+        try:
+            task = store.cancel_task(task_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail='任务不存在') from None
+        except Conflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return _serialize(task)
+
+    @app.post('/tasks/{task_id}/resolve', dependencies=[Depends(auth)])
+    def resolve_task(task_id: str, body: ResolveRequest) -> dict[str, Any]:
+        try:
+            task = store.resolve_manual(task_id, body.resolution, body.note)
+        except LookupError:
+            raise HTTPException(status_code=404, detail='任务不存在') from None
+        except Conflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return _serialize(task)
+
+    @app.get('/callbacks', dependencies=[Depends(auth)])
+    def list_callbacks(
+        state: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        allowed = {'pending', 'delivering', 'delivered', 'dead'}
+        if state and state not in allowed:
+            raise HTTPException(status_code=400, detail='非法 state')
+        jobs = store.list_callbacks(state=state, limit=limit)
+        return {
+            'callbacks': [
+                {
+                    'id': j.id,
+                    'taskId': j.task_id,
+                    'url': j.url,
+                    'state': j.state,
+                    'attempts': j.attempts,
+                    'nextAt': j.next_at,
+                    'lastError': j.last_error,
+                    'createdAt': j.created_at,
+                    'updatedAt': j.updated_at,
+                }
+                for j in jobs
+            ]
+        }
+
+    return app

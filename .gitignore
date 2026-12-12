@@ -145,3 +145,12 @@ dist
 
 # Impeccable 本地评审截图（不入库）
 .impeccable/review/
+
+# Python (executor)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Executor runtime data
+/data-executor/

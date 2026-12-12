@@ -54,6 +54,13 @@ services:
       - PANEL_ALLOWED_HOSTS=${PANEL_ALLOWED_HOSTS:-}
       # 反代不在本机（比如路由器、另一台机器上的 nginx）时，把它的地址填进来，登录限速才按真实来源计数（见 .env.example）
       - WOC_TRUSTED_PROXIES=${WOC_TRUSTED_PROXIES:-}
+      # Agent 受控桌面原语（默认只读）。不配 TOKEN 时整组接口 404；实例白名单留空 = 全部拒绝。
+      # 动作默认只开 screen；pointer/type/paste/key 还需显式 WOC_AGENT_ALLOW_INPUT=1。
+      - WOC_AGENT_TOKEN=${WOC_AGENT_TOKEN:-}
+      - WOC_AGENT_NAME=${WOC_AGENT_NAME:-agent}
+      - WOC_AGENT_INSTANCES=${WOC_AGENT_INSTANCES:-}
+      - WOC_AGENT_ACTIONS=${WOC_AGENT_ACTIONS:-screen}
+      - WOC_AGENT_ALLOW_INPUT=${WOC_AGENT_ALLOW_INPUT:-0}
 
     volumes:
       # 面板账号数据（用户、实例元信息、密码哈希）
@@ -77,3 +84,43 @@ services:
         max-file: "2"
 
     restart: unless-stopped
+
+  # 可选：发送执行器（无 docker.sock）。用 `docker compose --profile executor up -d --build` 启动。
+  executor:
+    profiles: ["executor"]
+    build:
+      context: ./executor
+      args:
+        PIP_INDEX_URL: ${WOC_PIP_INDEX_URL:-https://pypi.org/simple}
+    image: woc-executor:${WOC_VERSION:-latest}
+    container_name: woc-executor
+    environment:
+      - WOC_EXECUTOR_DB=/data/executor/tasks.db
+      - WOC_EXECUTOR_TOKEN=${WOC_EXECUTOR_TOKEN:-}
+      - WOC_PANEL_URL=http://panel:8080
+      - WOC_AGENT_TOKEN=${WOC_AGENT_TOKEN:-}
+      - WOC_AGENT_INSTANCE=${WOC_EXECUTOR_INSTANCE:-}
+      - WOC_AGENT_RESOLUTION=${WOC_AGENT_RESOLUTION:-1360x768}
+      - WOC_WORKER_ENABLED=${WOC_EXECUTOR_WORKER_ENABLED:-0}
+      - WOC_CALLBACK_SECRET=${WOC_CALLBACK_SECRET:-}
+      - WOC_CALLBACK_POLL_SECONDS=${WOC_CALLBACK_POLL_SECONDS:-5}
+      - WOC_POLL_SECONDS=${WOC_EXECUTOR_POLL_SECONDS:-2}
+      - WOC_REQUEST_TIMEOUT=${WOC_REQUEST_TIMEOUT:-15}
+    volumes:
+      - ./data-executor:/data
+    ports:
+      - "${WOC_EXECUTOR_PORT:-8090}:8090"
+    depends_on:
+      - panel
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

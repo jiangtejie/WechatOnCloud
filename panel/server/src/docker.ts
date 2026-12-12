@@ -1474,6 +1474,66 @@ async function execCaptureIn(c: any, cmd: string[], user: string): Promise<strin
   });
 }
 
+// 同 execCaptureIn，但 stdout 按二进制收集（截图用）；stderr 保留为文本。
+// 有总时长与总大小上限：截图是高频、可被外部触发的操作，不能让它无限占内存或挂住。
+async function execCaptureBufferIn(c: any, cmd: string[], user: string, timeoutMs = 10_000): Promise<{ out: Buffer; err: string }> {
+  const exec = await execCreate(c, { Cmd: cmd, AttachStdout: true, AttachStderr: true, Tty: false, User: user });
+  const stream = await exec.start({ hijack: true, stdin: false });
+  const MAX_OUT = 4 * 1024 * 1024;
+  return await new Promise<{ out: Buffer; err: string }>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let err = '';
+    let settled = false;
+    const finish = (e: any, out?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      e ? reject(e) : resolve({ out: out || Buffer.alloc(0), err });
+    };
+    const timer = setTimeout(() => {
+      try {
+        stream.destroy();
+      } catch {
+        /* ignore */
+      }
+      finish(new Error(`命令执行超过 ${Math.round(timeoutMs / 1000)}s，已中止`));
+    }, timeoutMs);
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on('data', (b: Buffer) => {
+      bytes += b.length;
+      if (bytes > MAX_OUT) {
+        try {
+          stream.destroy();
+        } catch {
+          /* ignore */
+        }
+        finish(new Error('命令输出超过大小上限'));
+        return;
+      }
+      chunks.push(b);
+    });
+    stderr.on('data', (b: Buffer) => {
+      if (err.length < 16_384) err += b.toString('utf8');
+    });
+    docker.modem.demuxStream(stream, stdout, stderr);
+    stream.on('end', async () => {
+      try {
+        const info = await exec.inspect();
+        if (info.ExitCode && info.ExitCode !== 0) {
+          finish(new Error(err.trim() || `命令执行失败，退出码 ${info.ExitCode}`));
+          return;
+        }
+        finish(null, Buffer.concat(chunks));
+      } catch (e) {
+        finish(e);
+      }
+    });
+    stream.on('error', (e: any) => finish(e));
+  });
+}
+
 // 触发下载/安装（detached，立即返回，后台下载）。按实例 appType 分发：app-ctl.sh wechat → 委托回
 // wechat-ctl.sh；telegram 等各自实现。兼容旧容器（升级前镜像里没有 /woc/app-ctl.sh）：有则用之，无则
 // 回退老的 wechat-ctl.sh（旧实例都是微信）。appType 取值受 instanceAppType 约束，可安全内插进 shell。
@@ -2393,13 +2453,15 @@ export async function readClipboardImage(inst: Instance): Promise<Buffer> {
 // 只允许字母 / 下划线 / 固定修饰键名与 "+"，杜绝 shell 注入。
 export async function keyInInstance(inst: Instance, key: string): Promise<void> {
   if (!/^(?:(?:ctrl|shift|alt|super)\+){0,3}[A-Za-z_]{1,20}$/.test(key)) throw new Error('按键名不合法');
+  // xdotool 的 X keysym 是 Return；前端/agent 常用 Enter，这里统一映射（实测 key Enter 不会触发微信发送）。
+  const mapped = key === 'Enter' ? 'Return' : key;
   const cmd = [
     'set -e',
     'display="${DISPLAY:-}"',
     'if [ -z "$display" ]; then for x in /tmp/.X11-unix/X*; do [ -e "$x" ] || continue; display=":${x##*X}"; break; done; fi',
     'export DISPLAY="${display:-:1}"',
     'command -v xdotool >/dev/null 2>&1 || { echo "xdotool not installed in instance image" >&2; exit 127; }',
-    xdoKey(key),
+    xdoKey(mapped),
   ].join('\n');
   if (!/^ctrl\+v$/i.test(key)) {
     await execCapture(inst, ['sh', '-c', cmd]);
@@ -2410,6 +2472,220 @@ export async function keyInInstance(inst: Instance, key: string): Promise<void> 
     if (cancelClipRestore(inst.id)) await restoreClipboard(inst);
     await execCapture(inst, ['sh', '-c', cmd]);
   });
+}
+
+// ---------- Agent 受控桌面能力（P0：截图/指针/固定分辨率；输入默认关闭） ----------
+// 约束：所有坐标都是 0..1 归一化值，由服务端按当前显示尺寸换算；命令参数只来自白名单枚举
+// 与校验过的整数，绝不把调用方字符串拼进 shell。
+const SCREEN_MODES = new Set([
+  '1920x1200',
+  '1920x1080',
+  '1680x1050',
+  '1600x1200',
+  '1400x1050',
+  '1360x768',
+  '1280x1024',
+  '1280x960',
+  '1280x800',
+  '1280x720',
+  '1024x768',
+  '800x600',
+  '640x480',
+]);
+
+export interface InstanceCapabilities {
+  display: { width: number; height: number };
+  tools: Record<string, string>;
+  windows: { id: string; title: string; x: number; y: number; width: number; height: number }[];
+  activeWindow: { id: string; title: string } | null;
+  resolutions: string[];
+}
+
+async function instanceDisplayGeometry(inst: Instance): Promise<{ width: number; height: number }> {
+  const out = await execCapture(inst, [
+    'bash',
+    '-c',
+    [...X_PRELUDE, 'xdotool getdisplaygeometry'].join('\n'),
+  ]);
+  const m = /^(\d+)\s+(\d+)\s*$/m.exec(out.trim());
+  if (!m) throw new Error('无法读取实例显示尺寸');
+  const width = Number(m[1]);
+  const height = Number(m[2]);
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error('实例显示尺寸无效');
+  }
+  return { width, height };
+}
+
+export async function instanceCapabilities(inst: Instance): Promise<InstanceCapabilities> {
+  const script = [
+    ...X_PRELUDE,
+    'echo "GEOMETRY $(xdotool getdisplaygeometry)"',
+    'for t in xdotool xclip xwd ffmpeg timeout xrandr; do p=$(command -v "$t" 2>/dev/null || true); echo "TOOL $t=${p:-}"; done',
+    'MODES=$(xrandr --current 2>/dev/null | awk \'/^[[:space:]]+[0-9]+x[0-9]+/ {print $1}\' | tr "\\n" "," || true)',
+    'echo "MODES $MODES"',
+    'ACTIVE=$(xdotool getactivewindow 2>/dev/null || true)',
+    'if [ -n "$ACTIVE" ]; then',
+    '  AN=$(xdotool getwindowname "$ACTIVE" 2>/dev/null | tr "\\t\\n\\r" "   " | cut -c1-120 || true)',
+    '  printf "ACTIVE\\t%s\\t%s\\n" "$ACTIVE" "$AN"',
+    'fi',
+    'xdotool search --onlyvisible --name ".*" 2>/dev/null | head -20 | while read -r wid; do',
+    '  [ -n "$wid" ] || continue',
+    '  WX=; WY=; WW=; WH=',
+    '  while IFS="=" read -r k v; do case "$k" in X) WX=$v;; Y) WY=$v;; WIDTH) WW=$v;; HEIGHT) WH=$v;; esac; done < <(xdotool getwindowgeometry --shell "$wid" 2>/dev/null || true)',
+    '  case "$WX$WY$WW$WH" in *[!0-9]*|"") continue;; esac',
+    '  WN=$(xdotool getwindowname "$wid" 2>/dev/null | tr "\\t\\n\\r" "   " | cut -c1-120 || true)',
+    '  printf "WINDOW\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n" "$wid" "$WX" "$WY" "$WW" "$WH" "$WN"',
+    'done',
+  ].join('\n');
+  const out = await execCapture(inst, ['bash', '-c', script]);
+  const cap: InstanceCapabilities = {
+    display: { width: 0, height: 0 },
+    tools: {},
+    windows: [],
+    activeWindow: null,
+    resolutions: [],
+  };
+  for (const line of out.split('\n')) {
+    if (line.startsWith('GEOMETRY ')) {
+      const m = /^GEOMETRY (\d+) (\d+)/.exec(line);
+      if (m) cap.display = { width: Number(m[1]), height: Number(m[2]) };
+    } else if (line.startsWith('TOOL ')) {
+      const m = /^TOOL (\S+)=(.*)$/.exec(line);
+      if (m) cap.tools[m[1]] = m[2];
+    } else if (line.startsWith('MODES ')) {
+      cap.resolutions = line
+        .slice(6)
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => /^\d+x\d+$/.test(s));
+    } else if (line.startsWith('WINDOW\t')) {
+      const [, id, x, y, width, height, ...title] = line.split('\t');
+      if (id && /^\d+$/.test(id)) {
+        cap.windows.push({
+          id,
+          x: Number(x) || 0,
+          y: Number(y) || 0,
+          width: Number(width) || 0,
+          height: Number(height) || 0,
+          title: title.join('\t').trim(),
+        });
+      }
+    } else if (line.startsWith('ACTIVE\t')) {
+      const [, id, ...title] = line.split('\t');
+      if (id && /^\d+$/.test(id)) cap.activeWindow = { id, title: title.join('\t').trim() };
+    }
+  }
+  if (!cap.display.width || !cap.display.height) throw new Error('无法探测实例显示尺寸');
+  if (!cap.tools.xdotool) throw new Error('实例镜像缺少 xdotool，无法使用桌面自动化');
+  return cap;
+}
+
+export async function instanceWindowInfo(inst: Instance): Promise<{
+  display: { width: number; height: number };
+  activeWindow: InstanceCapabilities['activeWindow'];
+  windows: InstanceCapabilities['windows'];
+}> {
+  const cap = await instanceCapabilities(inst);
+  return { display: cap.display, activeWindow: cap.activeWindow, windows: cap.windows };
+}
+
+export type ScreenRegion = 'full' | 'active_window';
+export type ScreenFormat = 'png' | 'jpeg';
+
+export async function captureInstanceScreen(
+  inst: Instance,
+  opts: { region: ScreenRegion; format: ScreenFormat },
+): Promise<{ buffer: Buffer; width: number; height: number }> {
+  const codec = opts.format === 'jpeg' ? 'mjpeg' : 'png';
+  const quality = opts.format === 'jpeg' ? '-q:v 4' : '';
+  const capture =
+    opts.region === 'active_window'
+      ? [
+          'WID=$(xdotool getactivewindow 2>/dev/null || true)',
+          '[ -n "$WID" ] || { echo "没有活动窗口" >&2; exit 3; }',
+          'WX=; WY=; WW=; WH=',
+          'while IFS="=" read -r k v; do case "$k" in X) WX=$v;; Y) WY=$v;; WIDTH) WW=$v;; HEIGHT) WH=$v;; esac; done < <(xdotool getwindowgeometry --shell "$WID" 2>/dev/null || true)',
+          'case "$WX$WY$WW$WH" in *[!0-9]*|"") echo "活动窗口几何不可用" >&2; exit 3;; esac',
+          '[ "$WW" -gt 0 ] && [ "$WH" -gt 0 ] || { echo "活动窗口尺寸无效" >&2; exit 3; }',
+          'echo "WOC_GEOMETRY $WW $WH" >&2',
+          `exec timeout 6 ffmpeg -hide_banner -loglevel error -f x11grab -draw_mouse 0 -video_size "\${WW}x\${WH}" -i "$DISPLAY+$WX,$WY" -frames:v 1 -f image2pipe -vcodec ${codec} ${quality} -`,
+        ]
+      : [
+          'set -- $(xdotool getdisplaygeometry)',
+          'WW=$1; WH=$2',
+          'case "$WW$WH" in *[!0-9]*|"") echo "显示尺寸不可用" >&2; exit 3;; esac',
+          '[ "$WW" -gt 0 ] && [ "$WH" -gt 0 ] || { echo "显示尺寸无效" >&2; exit 3; }',
+          'echo "WOC_GEOMETRY $WW $WH" >&2',
+          `exec timeout 6 ffmpeg -hide_banner -loglevel error -f x11grab -draw_mouse 0 -video_size "\${WW}x\${WH}" -i "$DISPLAY" -frames:v 1 -f image2pipe -vcodec ${codec} ${quality} -`,
+        ];
+  const script = [...X_PRELUDE, 'command -v ffmpeg >/dev/null 2>&1 || { echo "实例镜像缺少 ffmpeg，无法截图" >&2; exit 127; }', ...capture].join('\n');
+  const { out, err } = await execCaptureBufferIn(docker.getContainer(inst.containerName), ['bash', '-c', script], 'abc');
+  if (!out.length) throw new Error(err.trim() || '截图失败');
+  if (out.length > 3 * 1024 * 1024) throw new Error('截图超过大小上限');
+  const m = /WOC_GEOMETRY (\d+) (\d+)/.exec(err);
+  if (!m) throw new Error(err.trim() || '截图缺少几何信息');
+  return { buffer: out, width: Number(m[1]), height: Number(m[2]) };
+}
+
+export type PointerButton = 'left' | 'middle' | 'right';
+
+export async function pointerInInstance(
+  inst: Instance,
+  input:
+    | { action: 'click'; x: number; y: number; button: PointerButton }
+    | { action: 'wheel'; x: number; y: number; deltaY: number },
+): Promise<{ x: number; y: number }> {
+  if (!Number.isFinite(input.x) || !Number.isFinite(input.y) || input.x < 0 || input.x > 1 || input.y < 0 || input.y > 1) {
+    throw new Error('坐标必须是 0..1 的归一化值');
+  }
+  const geo = await instanceDisplayGeometry(inst);
+  const x = Math.round(input.x * (geo.width - 1));
+  const y = Math.round(input.y * (geo.height - 1));
+  if (x < 0 || x >= geo.width || y < 0 || y >= geo.height) throw new Error('坐标超出显示范围');
+  let action: string;
+  if (input.action === 'click') {
+    const btn = { left: 1, middle: 2, right: 3 }[input.button];
+    if (!btn) throw new Error('按键不合法');
+    action = `xdotool mousemove --sync ${x} ${y} click ${btn}`;
+  } else {
+    if (!Number.isInteger(input.deltaY) || input.deltaY === 0 || Math.abs(input.deltaY) > 10) {
+      throw new Error('滚轮幅度必须是 -10..10 的非零整数');
+    }
+    const dir = input.deltaY > 0 ? 4 : 5; // X11: 4=up, 5=down
+    action = `xdotool mousemove --sync ${x} ${y} click --repeat ${Math.abs(input.deltaY)} --delay 20 ${dir}`;
+  }
+  await execCapture(inst, ['bash', '-c', [...X_PRELUDE, action].join('\n')]);
+  return { x, y };
+}
+
+// 固定自动化分辨率：xrandr 切标准模式 + 把当前微信窗口同步到同一尺寸/位置。
+// 执行器在 preflight 调用；若执行中显示尺寸变化，应中止发送并重新校准。
+export async function pinInstanceResolution(
+  inst: Instance,
+  width: number,
+  height: number,
+): Promise<{ width: number; height: number; windowId: string }> {
+  const mode = `${width}x${height}`;
+  if (!SCREEN_MODES.has(mode)) throw new Error('不支持的分辨率');
+  const script = [
+    ...X_PRELUDE,
+    'command -v xrandr >/dev/null 2>&1 || { echo "实例镜像缺少 xrandr" >&2; exit 127; }',
+    `xrandr --size ${mode}`,
+    'sleep 0.8',
+    'WID=$(xdotool getactivewindow 2>/dev/null || true)',
+    '[ -n "$WID" ] || { echo "没有活动窗口" >&2; exit 3; }',
+    `xdotool windowsize --sync "$WID" ${width} ${height}`,
+    'xdotool windowmove --sync "$WID" 0 0',
+    'sleep 0.2',
+    'echo "WOC_DISPLAY $(xdotool getdisplaygeometry)"',
+    'echo "WOC_WINDOW $WID"',
+  ].join('\n');
+  const out = await execCapture(inst, ['bash', '-c', script]);
+  const dm = /WOC_DISPLAY (\d+) (\d+)/.exec(out);
+  const wm = /WOC_WINDOW (\d+)/.exec(out);
+  if (!dm || !wm) throw new Error('无法确认固定分辨率结果');
+  return { width: Number(dm[1]), height: Number(dm[2]), windowId: wm[1] };
 }
 
 // ---------- 数据卷管理（仅管理员；路由层用 requireAdmin 限制） ----------
