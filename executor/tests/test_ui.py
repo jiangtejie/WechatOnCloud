@@ -33,6 +33,20 @@ def test_ui_page(client: TestClient):
     assert 'WOC_EXECUTOR_TOKEN' in r.text
 
 
+def test_ui_static_assets(client: TestClient):
+    assert client.get('/').headers.get('cache-control') == 'no-cache'
+    for path in (
+        '/static/app.css',
+        '/static/components.css',
+        '/static/ui.js',
+        '/static/render.js',
+        '/static/app.js',
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert response.headers.get('cache-control') == 'no-cache', path
+
+
 def test_list_omits_payload_and_events_api(client: TestClient):
     task_id = create_task(client)
     listed = client.get('/tasks', headers=AUTH)

@@ -5,15 +5,17 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from .config import Config, load_config
 from .schemas import ResolveRequest, TaskCreate
 from .store import Conflict, DuplicateTask, Task, TaskStore
 
 
-UI_FILE = Path(__file__).parent / 'static' / 'index.html'
+UI_DIR = Path(__file__).parent / 'static'
+UI_FILE = UI_DIR / 'index.html'
 
 
 def _serialize(task: Task, include_payload: bool = True) -> dict[str, Any]:
@@ -67,12 +69,21 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.state.store = store
     app.state.config = cfg
 
+    @app.middleware('http')
+    async def no_cache_ui(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path in {'/', '/ui'} or request.url.path.startswith('/static/'):
+            response.headers['Cache-Control'] = 'no-cache'
+        return response
+
     def auth(authorization: str | None = Header(default=None)) -> None:
         if not cfg.api_token:
             raise HTTPException(status_code=503, detail='WOC_EXECUTOR_TOKEN 未配置')
         expected = f'Bearer {cfg.api_token}'
         if not authorization or not hmac.compare_digest(authorization, expected):
             raise HTTPException(status_code=401, detail='unauthorized')
+
+    app.mount('/static', StaticFiles(directory=UI_DIR), name='static')
 
     @app.get('/', include_in_schema=False)
     @app.get('/ui', include_in_schema=False)

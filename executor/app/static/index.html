@@ -1,439 +1,202 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WOC 执行器任务</title>
-<style>
-  :root {
-    color-scheme: light dark;
-    --bg: #f6f7f9; --card: #fff; --text: #1f2329; --muted: #6b7280;
-    --line: #e5e7eb; --accent: #07c160; --danger: #d33; --warn: #b45309;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #15171a; --card: #1e2126; --text: #e5e7eb; --muted: #9ca3af; --line: #2f343b; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
-  header { display: flex; align-items: baseline; gap: 12px; padding: 18px 22px 8px; }
-  h1 { font-size: 20px; margin: 0; }
-  .muted { color: var(--muted); font-size: 12px; }
-  .wrap { padding: 0 22px 30px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
-  .bar label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-  input[type=password] { width: 320px; max-width: 55vw; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
-  select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
-  button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); cursor: pointer; }
-  button.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
-  button.danger { border-color: var(--danger); color: var(--danger); }
-  button:disabled { opacity: .45; cursor: default; }
-  main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, .85fr); gap: 14px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  .card h2 { font-size: 13px; margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 600; }
-  .scroll { overflow: auto; max-height: 70vh; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; font-size: 13px; }
-  th { color: var(--muted); font-weight: 500; background: var(--card); position: sticky; top: 0; }
-  tbody tr { cursor: pointer; }
-  tbody tr:hover, tbody tr.sel { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  .state { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); }
-  .s-pending { color: var(--warn); } .s-running { color: #2563eb; } .s-verified { color: #7c3aed; }
-  .s-sent { color: var(--accent); } .s-manual { color: var(--danger); } .s-failed { color: var(--danger); } .s-cancelled { color: var(--muted); }
-  .empty { padding: 24px; color: var(--muted); text-align: center; }
-  #detail { padding: 12px 14px; }
-  .field { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; padding: 4px 0; font-size: 13px; }
-  .field .k { color: var(--muted); }
-  pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; max-height: 180px; overflow: auto; font-size: 12px; }
-  .events { list-style: none; padding: 0; margin: 4px 0 0; font-size: 12px; }
-  .events li { padding: 5px 0; border-bottom: 1px dashed var(--line); }
-  .events .t { color: var(--muted); margin-right: 8px; }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-  .status { color: var(--muted); font-size: 12px; min-height: 18px; }
-  .status.err { color: var(--danger); }
-
-  .create { padding: 12px 14px; margin-bottom: 14px; }
-  .create .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; align-items: end; }
-  .create label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
-  .create input[type=text], .create textarea { padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
-  .create textarea { min-height: 72px; resize: vertical; }
-  .create .full { grid-column: 1 / -1; }
-  .create .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .create .check { flex-direction: row; align-items: center; gap: 6px; }
-  .create input[readonly] { opacity: .7; }
-  @media (max-width: 900px) { .create .grid { grid-template-columns: 1fr 1fr; } }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WOC 执行器 · 任务队列</title>
+  <meta name="description" content="WOC 执行器任务队列：手动创建、跟踪发送任务并处理异常。">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2310b981'/%3E%3Cpath d='M19 11.2a6.2 6.2 0 0 1-6.2 6.2 6.9 6.9 0 0 1-2.5-.4L7 18.5l1-2.9A6.2 6.2 0 1 1 19 11.2Z' fill='%23fff'/%3E%3C/svg%3E">
+  <script>
+    try {
+      const saved = localStorage.getItem('woc_executor_theme');
+      document.documentElement.dataset.theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/static/app.css?v=3">
+  <link rel="stylesheet" href="/static/components.css?v=3">
 </head>
 <body>
-<header>
-  <h1>WOC 执行器任务</h1>
-  <span class="muted">只读列表 + 手动解决；不提供发送编排</span>
-</header>
-<div class="wrap">
-  <div class="bar">
-    <label>任务令牌 <input id="token" type="password" placeholder=".env 的 WOC_EXECUTOR_TOKEN（Bearer）"></label>
-    <button id="saveToken">保存令牌</button>
-    <span id="queue" class="muted"></span>
-  </div>
-  <div class="bar">
-    <label>状态
-      <select id="filter">
-        <option value="">全部</option>
-        <option value="pending">待处理 pending</option>
-        <option value="running">执行中 running</option>
-        <option value="verified">已校验 verified</option>
-        <option value="sent">已发送 sent</option>
-        <option value="manual">待人工 manual</option>
-        <option value="failed">失败 failed</option>
-        <option value="cancelled">已取消 cancelled</option>
-      </select>
-    </label>
-    <label><input id="auto" type="checkbox"> 自动刷新（5s）</label>
-    <button id="refresh" class="primary">刷新</button>
-    <span id="status" class="status"></span>
-  </div>
-  <section class="card create">
-    <h2>新建发送任务</h2>
-    <form id="createForm" class="grid">
-      <label>实例<select id="account"></select></label>
-      <label>联系人<input id="contact" type="text" maxlength="64" placeholder="精确名称 / 备注" required></label>
-      <label>类型
-        <select id="kind">
-          <option value="text">文本</option>
-          <option value="image">图片 png/jpeg ≤1MB</option>
-        </select>
-      </label>
-      <label class="check"><input id="dryRun" type="checkbox"> 只校验不发送（dryRun）</label>
-      <label class="full" id="textRow">正文<textarea id="text" maxlength="8000" placeholder="要发送的文本"></textarea></label>
-      <label class="full" id="imageRow" hidden>图片<input id="image" type="file" accept="image/png,image/jpeg"><span id="imageInfo" class="muted"></span></label>
-      <div class="row full">
-        <button id="createBtn" type="submit" class="primary">创建任务</button>
-        <span id="createStatus" class="status"></span>
-        <span id="workerHint" class="muted"></span>
+<svg class="svg-defs" aria-hidden="true">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1-1"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 7 7 0 1 0 20 14.5Z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5"/><path d="M12 17.5v.1"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7Z"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h6"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <a class="brand" href="#" id="brandHome">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.4 8.4 9.2 9.2 0 0 1-3.3-.6L4 21l1.2-3.7A8.4 8.4 0 1 1 21 11.5Z" fill="currentColor"/><path d="m8.5 11.5 2.2 2.2 4.8-5" fill="none" stroke="#0b3d27" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="brand-text">WOC<small>执行器</small></span>
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <button class="nav-item active" id="navQueue"><svg class="i"><use href="#i-grid"/></svg><span>任务队列</span><span class="nav-badge" id="navPending">0</span></button>
+      <button class="nav-item" id="navCreate"><svg class="i"><use href="#i-plus"/></svg><span>新建任务</span></button>
+      <button class="nav-item" id="navConnect"><svg class="i"><use href="#i-link"/></svg><span>连接设置</span></button>
+    </nav>
+    <div class="sidebar-foot">
+      <button class="conn-card" id="connCard" type="button">
+        <span class="conn-dot" id="connDot"></span>
+        <span class="conn-copy"><strong id="connTitle">未连接</strong><small id="connSub">设置任务令牌</small></span>
+        <svg class="i"><use href="#i-arrow"/></svg>
+      </button>
+      <div class="sidebar-meta">WOC Executor <span>·</span> 8090</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="heading">
+          <span class="eyebrow">WOC EXECUTOR</span>
+          <h1>任务队列</h1>
+          <p>手动创建、跟踪发送任务；异常任务在这里人工解决。</p>
+        </div>
+        <div class="top-actions">
+          <span class="pill" id="workerPill"><span class="pill-dot"></span><span id="workerText">worker --</span></span>
+          <label class="switch-inline"><span class="switch"><input type="checkbox" id="autoSwitch"><span></span></span><span>自动刷新</span></label>
+          <button class="icon-btn" id="refreshBtn" title="刷新" aria-label="刷新"><svg class="i"><use href="#i-refresh"/></svg></button>
+          <button class="icon-btn" id="themeBtn" title="切换主题" aria-label="切换主题"><svg class="i" id="themeIcon"><use href="#i-moon"/></svg></button>
+          <button class="btn btn-primary" id="newTaskBtn"><svg class="i"><use href="#i-plus"/></svg><span>新建任务</span></button>
+        </div>
       </div>
-    </form>
-  </section>
-  <main>
-    <section class="card">
-      <h2>任务队列 <span id="count" class="muted"></span></h2>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>任务</th><th>联系人</th><th>类型</th><th>状态</th><th>步骤</th><th>尝试</th><th>更新时间</th></tr></thead>
-          <tbody id="tasks"></tbody>
-        </table>
-        <div id="empty" class="empty" hidden>没有任务</div>
+    </header>
+
+    <div class="content">
+      <div class="banner" id="connBanner" hidden>
+        <span class="banner-icon"><svg class="i"><use href="#i-link"/></svg></span>
+        <div class="banner-text"><strong>尚未连接执行器</strong><span>输入 .env 里的 WOC_EXECUTOR_TOKEN 后即可查看与创建任务。</span></div>
+        <button class="btn btn-primary btn-sm" id="bannerConnect">连接设置</button>
       </div>
-    </section>
-    <section class="card">
-      <h2>任务详情</h2>
-      <div id="detail"><div class="empty">选择左侧任务查看详情</div></div>
-    </section>
+
+      <section class="stats" aria-label="队列概览">
+        <article class="stat"><span class="stat-icon s-pending"><svg class="i"><use href="#i-clock"/></svg></span><div><span class="stat-label">待处理</span><strong id="statPending">0</strong></div></article>
+        <article class="stat"><span class="stat-icon s-running"><svg class="i"><use href="#i-play"/></svg></span><div><span class="stat-label">执行中</span><strong id="statRunning">0</strong></div></article>
+        <article class="stat"><span class="stat-icon s-manual"><svg class="i"><use href="#i-alert"/></svg></span><div><span class="stat-label">待人工</span><strong id="statManual">0</strong></div></article>
+        <article class="stat"><span class="stat-icon s-sent"><svg class="i"><use href="#i-send"/></svg></span><div><span class="stat-label">已发送</span><strong id="statSent">0</strong></div></article>
+      </section>
+
+      <div class="workspace">
+        <section class="panel queue-panel" aria-label="任务列表">
+          <div class="panel-head">
+            <div class="panel-title"><h2>任务</h2><span class="panel-sub" id="listSub">加载中…</span></div>
+            <div class="tabs" id="stateTabs" role="tablist">
+              <button class="tab active" data-state="">全部 <span data-count="all">0</span></button>
+              <button class="tab" data-state="pending">待处理 <span data-count="pending">0</span></button>
+              <button class="tab" data-state="running">执行中 <span data-count="running">0</span></button>
+              <button class="tab" data-state="manual">待人工 <span data-count="manual">0</span></button>
+              <button class="tab" data-state="sent">已发送 <span data-count="sent">0</span></button>
+              <button class="tab" data-state="verified">已校验 <span data-count="verified">0</span></button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="task-table">
+              <thead><tr><th>任务</th><th>联系人</th><th>类型</th><th>状态</th><th>步骤</th><th>尝试</th><th>更新时间</th></tr></thead>
+              <tbody id="taskBody"></tbody>
+            </table>
+            <div class="empty" id="listEmpty" hidden>
+              <span class="empty-icon"><svg class="i"><use href="#i-doc"/></svg></span>
+              <strong id="emptyTitle">暂无任务</strong>
+              <span id="emptyText">创建一条发送任务后会出现在这里。</span>
+              <button class="btn btn-ghost btn-sm" id="emptyAction">新建任务</button>
+            </div>
+          </div>
+        </section>
+
+        <aside class="panel detail-panel" aria-label="任务详情">
+          <div class="panel-head"><div class="panel-title"><h2>任务详情</h2><span class="panel-sub" id="detailSub">选择一条任务</span></div></div>
+          <div class="detail-empty" id="detailEmpty">
+            <span class="empty-icon"><svg class="i"><use href="#i-doc"/></svg></span>
+            <strong>选择左侧任务</strong>
+            <span>查看正文、执行步骤与事件时间线；待人工任务可在这里确认结果。</span>
+          </div>
+          <div class="detail-body" id="detailContent" hidden></div>
+        </aside>
+      </div>
+    </div>
   </main>
 </div>
-<script>
-(() => {
-  const TOKEN_KEY = 'woc_executor_token';
-  const STATE_LABEL = {
-    pending: '待处理', running: '执行中', verified: '已校验', sent: '已发送',
-    manual: '待人工', failed: '失败', cancelled: '已取消'
-  };
-  const $ = (id) => document.getElementById(id);
-  let token = sessionStorage.getItem(TOKEN_KEY) || '';
-  let selected = null;
-  let timer = null;
-  let cfg = null;
-  $('token').value = token;
 
-  function setStatus(text, err = false) {
-    const el = $('status');
-    el.textContent = text || '';
-    el.className = 'status' + (err ? ' err' : '');
-  }
+<div class="overlay" id="drawerOverlay" hidden></div>
+<aside class="drawer" id="createDrawer" hidden aria-label="新建发送任务">
+  <header class="drawer-head">
+    <div><h2>新建发送任务</h2><p>文本或 ≤1MB 剪贴板图片；创建后由 worker 串行执行。</p></div>
+    <button class="icon-btn" id="closeDrawer" aria-label="关闭"><svg class="i"><use href="#i-x"/></svg></button>
+  </header>
+  <form id="createForm" class="drawer-body">
+    <div class="form-grid">
+      <div class="field"><span>实例</span><div id="instanceSelect"></div></div>
+      <label class="field"><span>联系人</span><input id="contactInput" type="text" maxlength="64" placeholder="精确名称 / 备注" autocomplete="off"></label>
+      <div class="field full"><span>类型</span>
+        <div class="segmented" id="kindSeg">
+          <button type="button" class="seg active" data-kind="text">文本</button>
+          <button type="button" class="seg" data-kind="image">图片 ≤1MB</button>
+        </div>
+      </div>
+      <label class="field full" id="textField"><span>正文</span><textarea id="textInput" maxlength="8000" rows="5" placeholder="要发送的文本"></textarea></label>
+      <div class="field full" id="imageField" hidden>
+        <span>图片</span>
+        <div class="upload" id="imageDrop" tabindex="0" role="button" aria-label="选择或拖拽图片">
+          <input id="imageInput" type="file" accept="image/png,image/jpeg" hidden>
+          <div class="upload-empty" id="uploadEmpty"><svg class="i"><use href="#i-upload"/></svg><strong>选择图片或拖拽到这里</strong><span>png / jpeg，≤1MB</span></div>
+          <div class="upload-preview" id="uploadPreview" hidden>
+            <img id="imageThumb" alt="">
+            <div><strong id="imageName"></strong><span id="imageMeta" class="muted"></span></div>
+            <button type="button" class="icon-btn" id="imageClear" aria-label="移除图片"><svg class="i"><use href="#i-x"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <label class="switch-row full">
+        <span class="switch-label"><strong>只校验不发送</strong><small>dryRun：搜索、打开会话并校验标题，但不输入、不按回车。</small></span>
+        <span class="switch"><input type="checkbox" id="drySwitch"><span></span></span>
+      </label>
+    </div>
+    <div class="form-hint" id="drawerHint">真实发送要求 worker 开启，且实例桌面没有真人 viewer。</div>
+    <div class="drawer-status" id="createStatus"></div>
+  </form>
+  <footer class="drawer-foot">
+    <button class="btn btn-ghost" id="cancelCreate" type="button">取消</button>
+    <button class="btn btn-primary" id="createSubmit" form="createForm">创建任务</button>
+  </footer>
+</aside>
 
-  async function api(path, options = {}) {
-    if (!token) throw new Error('未填写任务令牌');
-    const headers = { ...(options.headers || {}), 'Authorization': 'Bearer ' + token };
-    const response = await fetch(path, { ...options, headers });
-    if (response.status === 401) throw new Error('令牌无效或已过期');
-    if (!response.ok) {
-      let text = await response.text();
-      try { const j = JSON.parse(text); text = j.detail || text; } catch (_) {}
-      throw new Error(text || ('HTTP ' + response.status));
-    }
-    return response.json();
-  }
+<div class="modal" id="tokenModal" hidden>
+  <div class="modal-backdrop" data-close-token></div>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tokenTitle">
+    <header class="modal-head">
+      <div><h2 id="tokenTitle">连接执行器</h2><p>令牌来自 .env 的 <code>WOC_EXECUTOR_TOKEN</code>，仅保存在当前标签页。</p></div>
+      <button class="icon-btn" id="closeToken" aria-label="关闭"><svg class="i"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <label class="field"><span>任务令牌</span>
+        <div class="token-row"><input id="tokenInput" type="password" autocomplete="off" placeholder="Bearer token"><button type="button" class="btn btn-ghost btn-sm" id="tokenToggle">显示</button></div>
+      </label>
+      <div class="modal-status" id="tokenStatus"></div>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn btn-ghost" id="tokenClear" type="button">清除令牌</button>
+      <button class="btn btn-primary" id="tokenSave" type="button">保存并连接</button>
+    </footer>
+  </div>
+</div>
 
-  async function loadConfig() {
-    if (!token) return;
-    try {
-      cfg = await api('/config');
-      let list = Array.isArray(cfg.instances) ? cfg.instances.slice() : [];
-      if (!list.length && cfg.instanceId) list = [{ id: cfg.instanceId, label: cfg.instanceId }];
-      const select = $('account');
-      select.replaceChildren();
-      if (list.length) {
-        for (const item of list) {
-          const option = document.createElement('option');
-          option.value = item.id;
-          option.textContent = item.label || item.id;
-          select.appendChild(option);
-        }
-      } else {
-        const option = document.createElement('option');
-        option.value = '';
-        option.textContent = '执行器未配置实例';
-        select.appendChild(option);
-      }
-      $('workerHint').textContent = cfg.workerEnabled ? 'worker 已开启' : 'worker 未开启，任务会排队';
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  function fmtTime(sec) {
-    if (!sec) return '—';
-    return new Date(sec * 1000).toLocaleString();
-  }
-
-  function shortId(id) { return (id || '').slice(0, 8); }
-
-  function row(t) {
-    const tr = document.createElement('tr');
-    if (selected === t.taskId) tr.classList.add('sel');
-    const cells = [
-      shortId(t.taskId), t.contact, t.kind === 'image' ? '图片' : '文本',
-      null, t.lastStep || '—', String(t.attempts), fmtTime(t.updatedAt)
-    ];
-    cells.forEach((value, index) => {
-      const td = document.createElement('td');
-      if (index === 3) {
-        const span = document.createElement('span');
-        span.className = 'state s-' + t.state;
-        span.textContent = STATE_LABEL[t.state] || t.state;
-        td.appendChild(span);
-      } else {
-        td.textContent = value;
-      }
-      tr.appendChild(td);
-    });
-    tr.addEventListener('click', () => { selected = t.taskId; load(); });
-    return tr;
-  }
-
-  async function load() {
-    if (!token) { setStatus('请填写任务令牌', true); $('tasks').replaceChildren(); return; }
-    if (!cfg) await loadConfig();
-    try {
-      const state = $('filter').value;
-      const query = state ? '?state=' + encodeURIComponent(state) : '';
-      const data = await api('/tasks' + query);
-      const tbody = $('tasks');
-      tbody.replaceChildren(...data.tasks.map(row));
-      $('count').textContent = '共 ' + data.tasks.length + ' 条';
-      $('empty').hidden = data.tasks.length !== 0;
-      setStatus('已刷新 ' + new Date().toLocaleTimeString());
-      if (selected) await showDetail(selected, false);
-      health();
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  async function health() {
-    try {
-      const response = await fetch('/health');
-      if (!response.ok) return;
-      const data = await response.json();
-      const q = data.queue || {};
-      $('queue').textContent = '待处理 ' + (q.pending || 0) + ' · 执行中 ' + (q.running || 0) + ' · 待人工 ' + (q.manual || 0);
-    } catch (_) {}
-  }
-
-  function field(k, v) {
-    const wrap = document.createElement('div');
-    wrap.className = 'field';
-    const key = document.createElement('div'); key.className = 'k'; key.textContent = k;
-    const val = document.createElement('div'); val.textContent = v == null ? '—' : String(v);
-    wrap.append(key, val);
-    return wrap;
-  }
-
-  function pre(text) {
-    const block = document.createElement('pre');
-    block.textContent = text;
-    return block;
-  }
-
-  async function showDetail(id, withStatus = true) {
-    try {
-      const t = await api('/tasks/' + encodeURIComponent(id));
-      const events = await api('/tasks/' + encodeURIComponent(id) + '/events');
-      const detail = $('detail');
-      detail.replaceChildren();
-      detail.append(
-        field('任务', t.taskId),
-        field('联系人', t.contact),
-        field('类型', t.kind === 'image' ? '图片' : '文本'),
-        field('状态', STATE_LABEL[t.state] || t.state),
-        field('步骤', t.lastStep),
-        field('尝试', t.attempts),
-        field('发送占位', t.sendAttempted ? '已写前日志' : '未发送'),
-        field('失败原因', t.failReason || '—'),
-        field('创建', fmtTime(t.createdAt)),
-        field('更新', fmtTime(t.updatedAt))
-      );
-      if (t.kind === 'text') {
-        detail.append(field('正文', ''), pre(t.payload && t.payload.text || ''));
-      } else {
-        const b64 = (t.payload && t.payload.base64) || '';
-        detail.append(field('图片', (t.payload && t.payload.mime || '') + ' · 约 ' + Math.round(b64.length * 0.75 / 1024) + ' KB'));
-      }
-      const h = document.createElement('h2');
-      h.textContent = '事件';
-      const list = document.createElement('ul');
-      list.className = 'events';
-      for (const e of events.events || []) {
-        const li = document.createElement('li');
-        const tspan = document.createElement('span'); tspan.className = 't'; tspan.textContent = fmtTime(e.created_at);
-        const step = document.createElement('strong'); step.textContent = e.step;
-        li.append(tspan, step);
-        if (e.detail) { li.append(document.createTextNode(' · ' + e.detail)); }
-        list.appendChild(li);
-      }
-      detail.append(h, list);
-      if (t.state === 'manual') {
-        const actions = document.createElement('div');
-        actions.className = 'actions';
-        const mk = (label, resolution, cls) => {
-          const b = document.createElement('button');
-          b.textContent = label;
-          if (cls) b.className = cls;
-          b.addEventListener('click', () => resolve(t.taskId, resolution));
-          return b;
-        };
-        actions.append(
-          mk('确认已发', 'sent', 'primary'),
-          mk('确认未发', 'not_sent'),
-          mk('取消任务', 'cancelled', 'danger')
-        );
-        detail.append(actions);
-      }
-      if (withStatus) setStatus('已加载详情');
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  async function resolve(id, resolution) {
-    const note = window.prompt('备注（可选）', '') || '';
-    const ok = window.confirm('确认将任务标记为「' + (STATE_LABEL[resolution] || resolution) + '」？');
-    if (!ok) return;
-    try {
-      await api('/tasks/' + encodeURIComponent(id) + '/resolve', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ resolution, note })
-      });
-      await load();
-      setStatus('已更新任务状态');
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  function setAuto() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if ($('auto').checked) timer = setInterval(load, 5000);
-  }
-
-  const kindEl = $('kind');
-  kindEl.addEventListener('change', () => {
-    const image = kindEl.value === 'image';
-    $('textRow').hidden = image;
-    $('imageRow').hidden = !image;
-  });
-  let creating = false;
-  function randomKey() {
-    const rand = window.crypto && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(16).slice(2, 10);
-    return 'manual-' + Date.now() + '-' + rand;
-  }
-  function fileToBase64(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const text = String(reader.result || '');
-        resolve(text.slice(text.indexOf(',') + 1));
-      };
-      reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
-      reader.readAsDataURL(file);
-    });
-  }
-  $('image').addEventListener('change', () => {
-    const file = $('image').files[0];
-    $('imageInfo').textContent = file ? file.name + ' · ' + Math.round(file.size / 1024) + ' KB' : '';
-  });
-  $('createForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (creating) return;
-    const status = $('createStatus');
-    status.className = 'status';
-    status.textContent = '';
-    if (!token) { status.className = 'status err'; status.textContent = '请先保存任务令牌'; return; }
-    const contact = $('contact').value.trim();
-    if (!contact) { status.textContent = '请填写联系人'; return; }
-    const kind = kindEl.value;
-    const dry = $('dryRun').checked;
-    let payload;
-    if (kind === 'text') {
-      const text = $('text').value;
-      if (!text) { status.textContent = '请填写正文'; return; }
-      payload = { text };
-    } else {
-      const file = $('image').files[0];
-      if (!file) { status.textContent = '请选择图片'; return; }
-      if (!['image/png', 'image/jpeg'].includes(file.type)) { status.textContent = '仅支持 png/jpeg'; return; }
-      if (file.size > 1000000) { status.textContent = '图片必须 ≤1MB'; return; }
-      payload = { mime: file.type, base64: await fileToBase64(file) };
-    }
-    const account = $('account').value.trim();
-    if (!account) { status.textContent = '执行器未配置实例'; return; }
-    if (!dry && !window.confirm('将真实发送到「' + contact + '」，确认创建？')) return;
-    creating = true;
-    $('createBtn').disabled = true;
-    try {
-      const body = { account, contact, kind, payload, idempotencyKey: randomKey(), dryRun: dry };
-      const result = await api('/tasks', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      selected = result.taskId;
-      status.textContent = '已创建：' + result.taskId;
-      await load();
-      await showDetail(result.taskId, false);
-    } catch (error) {
-      status.className = 'status err';
-      status.textContent = error.message;
-    } finally {
-      creating = false;
-      $('createBtn').disabled = false;
-    }
-  });
-
-  $('saveToken').addEventListener('click', () => {
-    token = $('token').value.trim();
-    if (token) sessionStorage.setItem(TOKEN_KEY, token);
-    else sessionStorage.removeItem(TOKEN_KEY);
-    selected = null;
-    cfg = null;
-    load();
-  });
-  $('refresh').addEventListener('click', load);
-  $('filter').addEventListener('change', load);
-  $('auto').addEventListener('change', setAuto);
-  health();
-  if (token) load(); else setStatus('请填写 .env 里的 WOC_EXECUTOR_TOKEN');
-})();
-</script>
+<div class="toast" id="toast" hidden></div>
+<div class="select-menu" id="selectMenu" role="listbox" hidden></div>
+<script src="/static/ui.js?v=3" defer></script>
+<script src="/static/render.js?v=3" defer></script>
+<script src="/static/app.js?v=3" defer></script>
 </body>
 </html>
