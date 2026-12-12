@@ -118,7 +118,7 @@ class Runner:
 
     def run_once(self) -> Task | None:
         self.store.expire_leases()
-        task = self.store.lease_next(self.worker_id, lease_seconds=60)
+        task = self.store.lease_next(self.worker_id, lease_seconds=60, account=self.instance_id or None)
         if not task:
             return None
         heartbeat = Heartbeat(self.store, task.id, self.worker_id, self.config.heartbeat_seconds)

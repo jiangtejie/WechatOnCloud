@@ -4,6 +4,7 @@ import hmac
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -40,6 +41,24 @@ def _serialize(task: Task, include_payload: bool = True) -> dict[str, Any]:
     return data
 
 
+def _configured_instances(cfg: Config) -> list[dict[str, str]]:
+    labels = {i: {'id': i, 'label': i} for i in cfg.instances}
+    if labels and cfg.agent_token:
+        try:
+            response = httpx.get(
+                f"{cfg.panel_url.rstrip('/')}/api/agent/instances",
+                headers={'Authorization': f'Bearer {cfg.agent_token}'},
+                timeout=2.0,
+            )
+            if response.status_code == 200:
+                for item in response.json().get('instances', []):
+                    if item.get('id') in labels:
+                        labels[item['id']]['label'] = item.get('name') or item['id']
+        except Exception:
+            pass
+    return list(labels.values())
+
+
 def create_app(config: Config | None = None) -> FastAPI:
     cfg = config or load_config()
     store = TaskStore(cfg.db_path, cfg.max_attempts)
@@ -63,6 +82,15 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get('/health')
     def health() -> dict[str, Any]:
         return {'ok': True, 'workerId': cfg.worker_id, 'queue': store.stats()}
+
+    @app.get('/config', dependencies=[Depends(auth)])
+    def executor_config() -> dict[str, Any]:
+        return {
+            'instanceId': cfg.instance_id,
+            'instances': _configured_instances(cfg),
+            'workerEnabled': cfg.worker_enabled,
+            'resolution': cfg.resolution,
+        }
 
     @app.post('/tasks', status_code=202, dependencies=[Depends(auth)])
     def create_task(req: TaskCreate) -> Any:

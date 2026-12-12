@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from app.api import create_app
+from app.config import Config
+
 AUTH = {'Authorization': 'Bearer test-token'}
 
 
@@ -26,6 +29,7 @@ def test_ui_page(client: TestClient):
     assert r.status_code == 200
     assert 'text/html' in r.headers.get('content-type', '')
     assert '任务' in r.text
+    assert '新建发送任务' in r.text
     assert 'WOC_EXECUTOR_TOKEN' in r.text
 
 
@@ -42,3 +46,27 @@ def test_list_omits_payload_and_events_api(client: TestClient):
 
     assert client.get(f'/tasks/{task_id}/events').status_code == 401
     assert client.get('/tasks/does-not-exist/events', headers=AUTH).status_code == 404
+
+
+def test_config_api(client: TestClient):
+    assert client.get('/config').status_code == 401
+    r = client.get('/config', headers=AUTH)
+    assert r.status_code == 200
+    data = r.json()
+    assert 'instanceId' in data
+    assert isinstance(data['instances'], list)
+    assert 'workerEnabled' in data
+    assert 'resolution' in data
+
+
+def test_config_lists_multiple_instances(tmp_path):
+    cfg = Config(
+        db_path=tmp_path / 'tasks.db',
+        api_token='test-token',
+        instances=('6072695e63', '0123456789'),
+        instance_id='6072695e63',
+    )
+    client = TestClient(create_app(cfg))
+    data = client.get('/config', headers=AUTH).json()
+    ids = [item['id'] for item in data['instances']]
+    assert ids == ['6072695e63', '0123456789']

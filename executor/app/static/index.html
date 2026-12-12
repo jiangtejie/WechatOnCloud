@@ -50,6 +50,17 @@
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .status { color: var(--muted); font-size: 12px; min-height: 18px; }
   .status.err { color: var(--danger); }
+
+  .create { padding: 12px 14px; margin-bottom: 14px; }
+  .create .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; align-items: end; }
+  .create label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+  .create input[type=text], .create textarea { padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  .create textarea { min-height: 72px; resize: vertical; }
+  .create .full { grid-column: 1 / -1; }
+  .create .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .create .check { flex-direction: row; align-items: center; gap: 6px; }
+  .create input[readonly] { opacity: .7; }
+  @media (max-width: 900px) { .create .grid { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -81,6 +92,27 @@
     <button id="refresh" class="primary">刷新</button>
     <span id="status" class="status"></span>
   </div>
+  <section class="card create">
+    <h2>新建发送任务</h2>
+    <form id="createForm" class="grid">
+      <label>实例<select id="account"></select></label>
+      <label>联系人<input id="contact" type="text" maxlength="64" placeholder="精确名称 / 备注" required></label>
+      <label>类型
+        <select id="kind">
+          <option value="text">文本</option>
+          <option value="image">图片 png/jpeg ≤1MB</option>
+        </select>
+      </label>
+      <label class="check"><input id="dryRun" type="checkbox"> 只校验不发送（dryRun）</label>
+      <label class="full" id="textRow">正文<textarea id="text" maxlength="8000" placeholder="要发送的文本"></textarea></label>
+      <label class="full" id="imageRow" hidden>图片<input id="image" type="file" accept="image/png,image/jpeg"><span id="imageInfo" class="muted"></span></label>
+      <div class="row full">
+        <button id="createBtn" type="submit" class="primary">创建任务</button>
+        <span id="createStatus" class="status"></span>
+        <span id="workerHint" class="muted"></span>
+      </div>
+    </form>
+  </section>
   <main>
     <section class="card">
       <h2>任务队列 <span id="count" class="muted"></span></h2>
@@ -109,6 +141,7 @@
   let token = sessionStorage.getItem(TOKEN_KEY) || '';
   let selected = null;
   let timer = null;
+  let cfg = null;
   $('token').value = token;
 
   function setStatus(text, err = false) {
@@ -128,6 +161,33 @@
       throw new Error(text || ('HTTP ' + response.status));
     }
     return response.json();
+  }
+
+  async function loadConfig() {
+    if (!token) return;
+    try {
+      cfg = await api('/config');
+      let list = Array.isArray(cfg.instances) ? cfg.instances.slice() : [];
+      if (!list.length && cfg.instanceId) list = [{ id: cfg.instanceId, label: cfg.instanceId }];
+      const select = $('account');
+      select.replaceChildren();
+      if (list.length) {
+        for (const item of list) {
+          const option = document.createElement('option');
+          option.value = item.id;
+          option.textContent = item.label || item.id;
+          select.appendChild(option);
+        }
+      } else {
+        const option = document.createElement('option');
+        option.value = '';
+        option.textContent = '执行器未配置实例';
+        select.appendChild(option);
+      }
+      $('workerHint').textContent = cfg.workerEnabled ? 'worker 已开启' : 'worker 未开启，任务会排队';
+    } catch (error) {
+      setStatus(error.message, true);
+    }
   }
 
   function fmtTime(sec) {
@@ -162,6 +222,7 @@
 
   async function load() {
     if (!token) { setStatus('请填写任务令牌', true); $('tasks').replaceChildren(); return; }
+    if (!cfg) await loadConfig();
     try {
       const state = $('filter').value;
       const query = state ? '?state=' + encodeURIComponent(state) : '';
@@ -285,11 +346,86 @@
     if ($('auto').checked) timer = setInterval(load, 5000);
   }
 
+  const kindEl = $('kind');
+  kindEl.addEventListener('change', () => {
+    const image = kindEl.value === 'image';
+    $('textRow').hidden = image;
+    $('imageRow').hidden = !image;
+  });
+  let creating = false;
+  function randomKey() {
+    const rand = window.crypto && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(16).slice(2, 10);
+    return 'manual-' + Date.now() + '-' + rand;
+  }
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result || '');
+        resolve(text.slice(text.indexOf(',') + 1));
+      };
+      reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+      reader.readAsDataURL(file);
+    });
+  }
+  $('image').addEventListener('change', () => {
+    const file = $('image').files[0];
+    $('imageInfo').textContent = file ? file.name + ' · ' + Math.round(file.size / 1024) + ' KB' : '';
+  });
+  $('createForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (creating) return;
+    const status = $('createStatus');
+    status.className = 'status';
+    status.textContent = '';
+    if (!token) { status.className = 'status err'; status.textContent = '请先保存任务令牌'; return; }
+    const contact = $('contact').value.trim();
+    if (!contact) { status.textContent = '请填写联系人'; return; }
+    const kind = kindEl.value;
+    const dry = $('dryRun').checked;
+    let payload;
+    if (kind === 'text') {
+      const text = $('text').value;
+      if (!text) { status.textContent = '请填写正文'; return; }
+      payload = { text };
+    } else {
+      const file = $('image').files[0];
+      if (!file) { status.textContent = '请选择图片'; return; }
+      if (!['image/png', 'image/jpeg'].includes(file.type)) { status.textContent = '仅支持 png/jpeg'; return; }
+      if (file.size > 1000000) { status.textContent = '图片必须 ≤1MB'; return; }
+      payload = { mime: file.type, base64: await fileToBase64(file) };
+    }
+    const account = $('account').value.trim();
+    if (!account) { status.textContent = '执行器未配置实例'; return; }
+    if (!dry && !window.confirm('将真实发送到「' + contact + '」，确认创建？')) return;
+    creating = true;
+    $('createBtn').disabled = true;
+    try {
+      const body = { account, contact, kind, payload, idempotencyKey: randomKey(), dryRun: dry };
+      const result = await api('/tasks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      selected = result.taskId;
+      status.textContent = '已创建：' + result.taskId;
+      await load();
+      await showDetail(result.taskId, false);
+    } catch (error) {
+      status.className = 'status err';
+      status.textContent = error.message;
+    } finally {
+      creating = false;
+      $('createBtn').disabled = false;
+    }
+  });
+
   $('saveToken').addEventListener('click', () => {
     token = $('token').value.trim();
     if (token) sessionStorage.setItem(TOKEN_KEY, token);
     else sessionStorage.removeItem(TOKEN_KEY);
     selected = null;
+    cfg = null;
     load();
   });
   $('refresh').addEventListener('click', load);

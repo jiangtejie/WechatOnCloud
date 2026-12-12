@@ -17,24 +17,26 @@ def _start_worker() -> None:
     cfg = app.state.config
     if not cfg.worker_enabled:
         return
-    if not cfg.agent_token or not cfg.instance_id:
-        log.warning('WOC_WORKER_ENABLED=1 但缺少 WOC_AGENT_TOKEN / WOC_AGENT_INSTANCE，worker 未启动')
+    instances = cfg.instances
+    if not cfg.agent_token or not instances:
+        log.warning('WOC_WORKER_ENABLED=1 但缺少 WOC_AGENT_TOKEN / WOC_EXECUTOR_INSTANCES，worker 未启动')
         return
     from .ocr import RapidOcrEngine
     from .panel import PanelClient, parse_resolution
     from .runner import Runner, RunnerConfig
 
-    panel = PanelClient(cfg.panel_url, cfg.agent_token, cfg.instance_id, cfg.request_timeout)
     ocr = RapidOcrEngine()
-    runner = Runner(
-        app.state.store,
-        panel,
-        ocr,
-        cfg.worker_id,
-        RunnerConfig(resolution=parse_resolution(cfg.resolution), poll_seconds=cfg.poll_seconds),
-    )
-    threading.Thread(target=runner.run_forever, name='woc-worker', daemon=True).start()
-    log.info('executor worker 已启动：instance=%s resolution=%s', cfg.instance_id, cfg.resolution)
+    for instance in instances:
+        panel = PanelClient(cfg.panel_url, cfg.agent_token, instance, cfg.request_timeout)
+        runner = Runner(
+            app.state.store,
+            panel,
+            ocr,
+            f'{cfg.worker_id}-{instance}',
+            RunnerConfig(resolution=parse_resolution(cfg.resolution), poll_seconds=cfg.poll_seconds),
+        )
+        threading.Thread(target=runner.run_forever, name=f'woc-worker-{instance}', daemon=True).start()
+    log.info('executor worker 已启动：instances=%s resolution=%s', ','.join(instances), cfg.resolution)
 
 
 def _start_callbacks() -> None:

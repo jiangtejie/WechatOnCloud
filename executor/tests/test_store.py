@@ -95,3 +95,13 @@ def test_expire_leases_requeue_or_manual(store: TaskStore, make_req, tmp_path):
     assert row.state == 'manual'
     assert row.fail_reason == 'LEASE_EXPIRED_AFTER_SENDING'
     assert row.send_attempted is True
+
+
+def test_lease_by_account(store: TaskStore, make_req):
+    a = store.create_task(make_req(idempotencyKey='acc-a'))
+    b = store.create_task(make_req(idempotencyKey='acc-b', account='0123456789'))
+    leased = store.lease_next('w1', now=1000, account='6072695e63')
+    assert leased is not None and leased.id == a.id
+    assert store.lease_next('w1', now=1001, account='6072695e63') is None
+    other = store.lease_next('w2', now=1001, account='0123456789')
+    assert other is not None and other.id == b.id

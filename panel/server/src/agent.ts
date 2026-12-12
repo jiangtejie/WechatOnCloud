@@ -153,6 +153,16 @@ export function registerAgentRoutes(
     appendPanelLog('WARN', '[agent] WOC_AGENT_TOKEN 长度不足 24，Agent API 已禁用');
   }
 
+  app.get('/api/agent/instances', async (req, reply) => {
+    if (!authAgent(req, reply)) return;
+    if (!allow('screen')) return reply.header('Retry-After', '1').code(429).send({ error: 'rate limited' });
+    const instances = [...CFG.instances].map((id) => {
+      const inst = findInstance(id);
+      return { id, name: inst?.name ?? id, appType: inst?.appType ?? 'wechat' };
+    });
+    return { instances };
+  });
+
   app.get('/api/agent/instances/:id/capabilities', async (req, reply) => {
     if (!authAgent(req, reply)) return;
     if (!allow('screen')) return reply.header('Retry-After', '1').code(429).send({ error: 'rate limited' });

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from .ocr_types import DEFAULT_REGIONS, NormalizedRect, OcrItem, OcrRegions
@@ -18,6 +19,7 @@ class RapidOcrEngine:
 
             engine = RapidOCR()
         self._engine = engine
+        self._lock = threading.Lock()
 
     def recognize_region(self, png: bytes, rect: NormalizedRect) -> list[OcrItem]:
         import cv2
@@ -29,7 +31,8 @@ class RapidOcrEngine:
         height, width = arr.shape[:2]
         x1, y1, x2, y2 = rect.to_pixels(width, height)
         crop = arr[y1:y2, x1:x2]
-        result, _ = self._engine(crop)
+        with self._lock:
+            result, _ = self._engine(crop)
         items: list[OcrItem] = []
         for box, text, score in result or []:
             xs = [float(p[0]) for p in box]

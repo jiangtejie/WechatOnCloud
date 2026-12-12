@@ -224,13 +224,22 @@ class TaskStore:
         assert task is not None
         return task
 
-    def lease_next(self, worker_id: str, lease_seconds: int = 60, now: int | None = None) -> Task | None:
+    def lease_next(
+        self,
+        worker_id: str,
+        lease_seconds: int = 60,
+        now: int | None = None,
+        account: str | None = None,
+    ) -> Task | None:
         now = int(time.time()) if now is None else now
         conn = self._conn()
         try:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute(
-                "SELECT id FROM tasks WHERE state='pending' ORDER BY created_at ASC, id ASC LIMIT 1"
+                """SELECT id FROM tasks
+                   WHERE state='pending' AND (? IS NULL OR account=?)
+                   ORDER BY created_at ASC, id ASC LIMIT 1""",
+                (account, account),
             ).fetchone()
             if not row:
                 conn.execute('COMMIT')
