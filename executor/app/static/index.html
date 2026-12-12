@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WOC 执行器任务</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --text: #1f2329; --muted: #6b7280;
+    --line: #e5e7eb; --accent: #07c160; --danger: #d33; --warn: #b45309;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15171a; --card: #1e2126; --text: #e5e7eb; --muted: #9ca3af; --line: #2f343b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 18px 22px 8px; }
+  h1 { font-size: 20px; margin: 0; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .wrap { padding: 0 22px 30px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+  .bar label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  input[type=password] { width: 320px; max-width: 55vw; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+  select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+  button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); cursor: pointer; }
+  button.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+  button.danger { border-color: var(--danger); color: var(--danger); }
+  button:disabled { opacity: .45; cursor: default; }
+  main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, .85fr); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .card h2 { font-size: 13px; margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 600; }
+  .scroll { overflow: auto; max-height: 70vh; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; font-size: 13px; }
+  th { color: var(--muted); font-weight: 500; background: var(--card); position: sticky; top: 0; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover, tbody tr.sel { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .state { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); }
+  .s-pending { color: var(--warn); } .s-running { color: #2563eb; } .s-verified { color: #7c3aed; }
+  .s-sent { color: var(--accent); } .s-manual { color: var(--danger); } .s-failed { color: var(--danger); } .s-cancelled { color: var(--muted); }
+  .empty { padding: 24px; color: var(--muted); text-align: center; }
+  #detail { padding: 12px 14px; }
+  .field { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; padding: 4px 0; font-size: 13px; }
+  .field .k { color: var(--muted); }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; max-height: 180px; overflow: auto; font-size: 12px; }
+  .events { list-style: none; padding: 0; margin: 4px 0 0; font-size: 12px; }
+  .events li { padding: 5px 0; border-bottom: 1px dashed var(--line); }
+  .events .t { color: var(--muted); margin-right: 8px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .status { color: var(--muted); font-size: 12px; min-height: 18px; }
+  .status.err { color: var(--danger); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>WOC 执行器任务</h1>
+  <span class="muted">只读列表 + 手动解决；不提供发送编排</span>
+</header>
+<div class="wrap">
+  <div class="bar">
+    <label>任务令牌 <input id="token" type="password" placeholder=".env 的 WOC_EXECUTOR_TOKEN（Bearer）"></label>
+    <button id="saveToken">保存令牌</button>
+    <span id="queue" class="muted"></span>
+  </div>
+  <div class="bar">
+    <label>状态
+      <select id="filter">
+        <option value="">全部</option>
+        <option value="pending">待处理 pending</option>
+        <option value="running">执行中 running</option>
+        <option value="verified">已校验 verified</option>
+        <option value="sent">已发送 sent</option>
+        <option value="manual">待人工 manual</option>
+        <option value="failed">失败 failed</option>
+        <option value="cancelled">已取消 cancelled</option>
+      </select>
+    </label>
+    <label><input id="auto" type="checkbox"> 自动刷新（5s）</label>
+    <button id="refresh" class="primary">刷新</button>
+    <span id="status" class="status"></span>
+  </div>
+  <main>
+    <section class="card">
+      <h2>任务队列 <span id="count" class="muted"></span></h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>任务</th><th>联系人</th><th>类型</th><th>状态</th><th>步骤</th><th>尝试</th><th>更新时间</th></tr></thead>
+          <tbody id="tasks"></tbody>
+        </table>
+        <div id="empty" class="empty" hidden>没有任务</div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>任务详情</h2>
+      <div id="detail"><div class="empty">选择左侧任务查看详情</div></div>
+    </section>
+  </main>
+</div>
+<script>
+(() => {
+  const TOKEN_KEY = 'woc_executor_token';
+  const STATE_LABEL = {
+    pending: '待处理', running: '执行中', verified: '已校验', sent: '已发送',
+    manual: '待人工', failed: '失败', cancelled: '已取消'
+  };
+  const $ = (id) => document.getElementById(id);
+  let token = sessionStorage.getItem(TOKEN_KEY) || '';
+  let selected = null;
+  let timer = null;
+  $('token').value = token;
+
+  function setStatus(text, err = false) {
+    const el = $('status');
+    el.textContent = text || '';
+    el.className = 'status' + (err ? ' err' : '');
+  }
+
+  async function api(path, options = {}) {
+    if (!token) throw new Error('未填写任务令牌');
+    const headers = { ...(options.headers || {}), 'Authorization': 'Bearer ' + token };
+    const response = await fetch(path, { ...options, headers });
+    if (response.status === 401) throw new Error('令牌无效或已过期');
+    if (!response.ok) {
+      let text = await response.text();
+      try { const j = JSON.parse(text); text = j.detail || text; } catch (_) {}
+      throw new Error(text || ('HTTP ' + response.status));
+    }
+    return response.json();
+  }
+
+  function fmtTime(sec) {
+    if (!sec) return '—';
+    return new Date(sec * 1000).toLocaleString();
+  }
+
+  function shortId(id) { return (id || '').slice(0, 8); }
+
+  function row(t) {
+    const tr = document.createElement('tr');
+    if (selected === t.taskId) tr.classList.add('sel');
+    const cells = [
+      shortId(t.taskId), t.contact, t.kind === 'image' ? '图片' : '文本',
+      null, t.lastStep || '—', String(t.attempts), fmtTime(t.updatedAt)
+    ];
+    cells.forEach((value, index) => {
+      const td = document.createElement('td');
+      if (index === 3) {
+        const span = document.createElement('span');
+        span.className = 'state s-' + t.state;
+        span.textContent = STATE_LABEL[t.state] || t.state;
+        td.appendChild(span);
+      } else {
+        td.textContent = value;
+      }
+      tr.appendChild(td);
+    });
+    tr.addEventListener('click', () => { selected = t.taskId; load(); });
+    return tr;
+  }
+
+  async function load() {
+    if (!token) { setStatus('请填写任务令牌', true); $('tasks').replaceChildren(); return; }
+    try {
+      const state = $('filter').value;
+      const query = state ? '?state=' + encodeURIComponent(state) : '';
+      const data = await api('/tasks' + query);
+      const tbody = $('tasks');
+      tbody.replaceChildren(...data.tasks.map(row));
+      $('count').textContent = '共 ' + data.tasks.length + ' 条';
+      $('empty').hidden = data.tasks.length !== 0;
+      setStatus('已刷新 ' + new Date().toLocaleTimeString());
+      if (selected) await showDetail(selected, false);
+      health();
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+  }
+
+  async function health() {
+    try {
+      const response = await fetch('/health');
+      if (!response.ok) return;
+      const data = await response.json();
+      const q = data.queue || {};
+      $('queue').textContent = '待处理 ' + (q.pending || 0) + ' · 执行中 ' + (q.running || 0) + ' · 待人工 ' + (q.manual || 0);
+    } catch (_) {}
+  }
+
+  function field(k, v) {
+    const wrap = document.createElement('div');
+    wrap.className = 'field';
+    const key = document.createElement('div'); key.className = 'k'; key.textContent = k;
+    const val = document.createElement('div'); val.textContent = v == null ? '—' : String(v);
+    wrap.append(key, val);
+    return wrap;
+  }
+
+  function pre(text) {
+    const block = document.createElement('pre');
+    block.textContent = text;
+    return block;
+  }
+
+  async function showDetail(id, withStatus = true) {
+    try {
+      const t = await api('/tasks/' + encodeURIComponent(id));
+      const events = await api('/tasks/' + encodeURIComponent(id) + '/events');
+      const detail = $('detail');
+      detail.replaceChildren();
+      detail.append(
+        field('任务', t.taskId),
+        field('联系人', t.contact),
+        field('类型', t.kind === 'image' ? '图片' : '文本'),
+        field('状态', STATE_LABEL[t.state] || t.state),
+        field('步骤', t.lastStep),
+        field('尝试', t.attempts),
+        field('发送占位', t.sendAttempted ? '已写前日志' : '未发送'),
+        field('失败原因', t.failReason || '—'),
+        field('创建', fmtTime(t.createdAt)),
+        field('更新', fmtTime(t.updatedAt))
+      );
+      if (t.kind === 'text') {
+        detail.append(field('正文', ''), pre(t.payload && t.payload.text || ''));
+      } else {
+        const b64 = (t.payload && t.payload.base64) || '';
+        detail.append(field('图片', (t.payload && t.payload.mime || '') + ' · 约 ' + Math.round(b64.length * 0.75 / 1024) + ' KB'));
+      }
+      const h = document.createElement('h2');
+      h.textContent = '事件';
+      const list = document.createElement('ul');
+      list.className = 'events';
+      for (const e of events.events || []) {
+        const li = document.createElement('li');
+        const tspan = document.createElement('span'); tspan.className = 't'; tspan.textContent = fmtTime(e.created_at);
+        const step = document.createElement('strong'); step.textContent = e.step;
+        li.append(tspan, step);
+        if (e.detail) { li.append(document.createTextNode(' · ' + e.detail)); }
+        list.appendChild(li);
+      }
+      detail.append(h, list);
+      if (t.state === 'manual') {
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const mk = (label, resolution, cls) => {
+          const b = document.createElement('button');
+          b.textContent = label;
+          if (cls) b.className = cls;
+          b.addEventListener('click', () => resolve(t.taskId, resolution));
+          return b;
+        };
+        actions.append(
+          mk('确认已发', 'sent', 'primary'),
+          mk('确认未发', 'not_sent'),
+          mk('取消任务', 'cancelled', 'danger')
+        );
+        detail.append(actions);
+      }
+      if (withStatus) setStatus('已加载详情');
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+  }
+
+  async function resolve(id, resolution) {
+    const note = window.prompt('备注（可选）', '') || '';
+    const ok = window.confirm('确认将任务标记为「' + (STATE_LABEL[resolution] || resolution) + '」？');
+    if (!ok) return;
+    try {
+      await api('/tasks/' + encodeURIComponent(id) + '/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ resolution, note })
+      });
+      await load();
+      setStatus('已更新任务状态');
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+  }
+
+  function setAuto() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if ($('auto').checked) timer = setInterval(load, 5000);
+  }
+
+  $('saveToken').addEventListener('click', () => {
+    token = $('token').value.trim();
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+    selected = null;
+    load();
+  });
+  $('refresh').addEventListener('click', load);
+  $('filter').addEventListener('change', load);
+  $('auto').addEventListener('change', setAuto);
+  health();
+  if (token) load(); else setStatus('请填写 .env 里的 WOC_EXECUTOR_TOKEN');
+})();
+</script>
+</body>
+</html>

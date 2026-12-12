@@ -1,25 +1,28 @@
 from __future__ import annotations
 
 import hmac
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .config import Config, load_config
 from .schemas import ResolveRequest, TaskCreate
 from .store import Conflict, DuplicateTask, Task, TaskStore
 
 
-def _serialize(task: Task) -> dict[str, Any]:
-    return {
+UI_FILE = Path(__file__).parent / 'static' / 'index.html'
+
+
+def _serialize(task: Task, include_payload: bool = True) -> dict[str, Any]:
+    data: dict[str, Any] = {
         'taskId': task.id,
         'idempotencyKey': task.idempotency_key,
         'account': task.account,
         'contact': task.contact,
         'contactNorm': task.contact_norm,
         'kind': task.kind,
-        'payload': task.payload,
         'state': task.state,
         'dryRun': task.dry_run,
         'attempts': task.attempts,
@@ -32,6 +35,9 @@ def _serialize(task: Task) -> dict[str, Any]:
         'createdAt': task.created_at,
         'updatedAt': task.updated_at,
     }
+    if include_payload:
+        data['payload'] = task.payload
+    return data
 
 
 def create_app(config: Config | None = None) -> FastAPI:
@@ -48,6 +54,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         expected = f'Bearer {cfg.api_token}'
         if not authorization or not hmac.compare_digest(authorization, expected):
             raise HTTPException(status_code=401, detail='unauthorized')
+
+    @app.get('/', include_in_schema=False)
+    @app.get('/ui', include_in_schema=False)
+    def ui() -> FileResponse:
+        return FileResponse(UI_FILE)
 
     @app.get('/health')
     def health() -> dict[str, Any]:
@@ -73,7 +84,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         allowed = {'pending', 'running', 'verified', 'sent', 'failed', 'manual', 'cancelled'}
         if state and state not in allowed:
             raise HTTPException(status_code=400, detail='非法 state')
-        return {'tasks': [_serialize(t) for t in store.list_tasks(state=state, account=account, limit=limit)]}
+        return {
+            'tasks': [
+                _serialize(t, include_payload=False)
+                for t in store.list_tasks(state=state, account=account, limit=limit)
+            ]
+        }
 
     @app.get('/tasks/{task_id}', dependencies=[Depends(auth)])
     def get_task(task_id: str) -> dict[str, Any]:
@@ -81,6 +97,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not task:
             raise HTTPException(status_code=404, detail='任务不存在')
         return _serialize(task)
+
+    @app.get('/tasks/{task_id}/events', dependencies=[Depends(auth)])
+    def task_events(task_id: str) -> dict[str, Any]:
+        if not store.get_task(task_id):
+            raise HTTPException(status_code=404, detail='任务不存在')
+        return {'events': store.events(task_id)}
 
     @app.post('/tasks/{task_id}/cancel', dependencies=[Depends(auth)])
     def cancel_task(task_id: str) -> dict[str, Any]:

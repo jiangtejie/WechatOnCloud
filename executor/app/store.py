@@ -284,11 +284,15 @@ class TaskStore:
         now = int(time.time()) if now is None else now
         conn = self._conn()
         try:
+            conn.execute('BEGIN IMMEDIATE')
             cur = conn.execute(
                 """UPDATE tasks SET last_step=?, updated_at=?
                    WHERE id=? AND state='running' AND worker_id=?""",
                 (step, now, task_id, worker_id),
             )
+            if cur.rowcount == 1:
+                self._event(conn, task_id, step)
+            conn.execute('COMMIT')
             return cur.rowcount == 1
         finally:
             conn.close()
