@@ -12,8 +12,8 @@
       document.documentElement.dataset.theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=3">
-  <link rel="stylesheet" href="/static/components.css?v=3">
+  <link rel="stylesheet" href="/static/app.css?v=6">
+  <link rel="stylesheet" href="/static/components.css?v=6">
 </head>
 <body>
 <svg class="svg-defs" aria-hidden="true">
@@ -104,7 +104,7 @@
           </div>
           <div class="table-wrap">
             <table class="task-table">
-              <thead><tr><th>任务</th><th>联系人</th><th>类型</th><th>状态</th><th>步骤</th><th>尝试</th><th>更新时间</th></tr></thead>
+              <thead><tr><th>任务</th><th>联系人</th><th>类型</th><th>状态</th><th>步骤</th><th>尝试</th><th>更新时间 <span class="sort-ind" title="按更新时间倒序">↓</span></th></tr></thead>
               <tbody id="taskBody"></tbody>
             </table>
             <div class="empty" id="listEmpty" hidden>
@@ -114,10 +114,22 @@
               <button class="btn btn-ghost btn-sm" id="emptyAction">新建任务</button>
             </div>
           </div>
+          <div class="table-foot" id="tableFoot" hidden>
+            <span class="table-range" id="pageRange"></span>
+            <div class="pager">
+              <button class="icon-btn pager-btn prev" id="prevPage" type="button" aria-label="上一页" title="上一页"><svg class="i"><use href="#i-chevron"/></svg></button>
+              <span class="page-now" id="pageNow">1 / 1</span>
+              <button class="icon-btn pager-btn next" id="nextPage" type="button" aria-label="下一页" title="下一页"><svg class="i"><use href="#i-chevron"/></svg></button>
+            </div>
+          </div>
         </section>
 
-        <aside class="panel detail-panel" aria-label="任务详情">
-          <div class="panel-head"><div class="panel-title"><h2>任务详情</h2><span class="panel-sub" id="detailSub">选择一条任务</span></div></div>
+        <aside class="panel detail-panel" id="detailPanel" aria-label="任务详情">
+          <div class="panel-head"><div class="panel-title"><h2 id="detailTitle">任务详情</h2><span class="panel-sub" id="detailSub">选择一条任务</span></div></div>
+          <div class="detail-tabs" id="detailTabs" role="tablist" hidden>
+            <button class="detail-tab active" type="button" data-detail-tab="overview" role="tab" aria-selected="true">概览</button>
+            <button class="detail-tab" type="button" data-detail-tab="events" role="tab" aria-selected="false">事件 <span class="detail-tab-count" id="detailEventCount">0</span></button>
+          </div>
           <div class="detail-empty" id="detailEmpty">
             <span class="empty-icon"><svg class="i"><use href="#i-doc"/></svg></span>
             <strong>选择左侧任务</strong>
@@ -140,6 +152,7 @@
     <div class="form-grid">
       <div class="field"><span>实例</span><div id="instanceSelect"></div></div>
       <label class="field"><span>联系人</span><input id="contactInput" type="text" maxlength="64" placeholder="精确名称 / 备注" autocomplete="off"></label>
+      <div class="recent-contacts full" id="recentContacts" hidden></div>
       <div class="field full"><span>类型</span>
         <div class="segmented" id="kindSeg">
           <button type="button" class="seg active" data-kind="text">文本</button>
@@ -195,8 +208,8 @@
 
 <div class="toast" id="toast" hidden></div>
 <div class="select-menu" id="selectMenu" role="listbox" hidden></div>
-<script src="/static/ui.js?v=3" defer></script>
-<script src="/static/render.js?v=3" defer></script>
-<script src="/static/app.js?v=3" defer></script>
+<script src="/static/ui.js?v=6" defer></script>
+<script src="/static/render.js?v=6" defer></script>
+<script src="/static/app.js?v=6" defer></script>
 </body>
 </html>

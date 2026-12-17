@@ -225,6 +225,23 @@ code, pre, .task-id { font-family: var(--mono); }
 .task-table .contact { font-weight: 600; }
 .task-table .step { color: hsl(var(--muted)); font-size: 11.5px; }
 .task-table .time { color: hsl(var(--muted)); font-size: 11.5px; }
+.sort-ind { margin-left: 2px; color: hsl(var(--accent-strong)); font-size: 10px; }
+
+.table-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 14px; border-top: 1px solid hsl(var(--border));
+  color: hsl(var(--muted)); font-size: 11.5px;
+}
+.table-range { font-variant-numeric: tabular-nums; }
+.pager { display: flex; align-items: center; gap: 6px; }
+.pager-btn { width: 28px; height: 28px; }
+.pager-btn.prev .i { transform: rotate(90deg); }
+.pager-btn.next .i { transform: rotate(-90deg); }
+.pager-btn:disabled, .pager-btn:disabled:hover {
+  opacity: .4; cursor: not-allowed; color: hsl(var(--muted));
+  background: transparent; border-color: hsl(var(--border));
+}
+.page-now { min-width: 44px; text-align: center; color: hsl(var(--muted)); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 
 .empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
@@ -237,22 +254,27 @@ code, pre, .task-id { font-family: var(--mono); }
 .empty .btn { margin-top: 6px; }
 
 /* Detail */
-.detail-panel { position: sticky; top: 96px; }
+.detail-panel {
+  position: sticky; top: 96px;
+  display: flex; flex-direction: column;
+  max-height: calc(100vh - 272px); overflow: hidden;
+}
+.detail-panel > .panel-head { flex: none; }
 .detail-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   min-height: 300px; padding: 32px 24px; text-align: center; color: hsl(var(--muted));
 }
 .detail-empty strong { color: hsl(var(--text)); font-size: 13px; }
 .detail-empty span:not(.empty-icon) { max-width: 280px; font-size: 12px; line-height: 1.65; }
-.detail-body { padding: 16px; max-height: calc(100vh - 190px); overflow: auto; }
+.detail-body { flex: 1; min-height: 0; padding: 12px 16px 16px; overflow: auto; }
 
 @media (max-width: 1240px) {
   .workspace { grid-template-columns: minmax(0, 1fr) 340px; }
 }
 @media (max-width: 1080px) {
   .workspace { grid-template-columns: 1fr; }
-  .detail-panel { position: static; }
-  .detail-body { max-height: none; }
+  .detail-panel { position: static; max-height: none; overflow: visible; }
+  .detail-body { max-height: none; overflow: visible; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 900px) {

@@ -3,6 +3,7 @@
   const TOKEN_KEY = 'woc_executor_token';
   const AUTO_KEY = 'woc_executor_auto';
   const POLL_MS = 5000;
+  const PAGE_SIZE = 10;
   const MAX_IMAGE_BYTES = 1_000_000;
 
   const state = WOC.state = {
@@ -14,10 +15,14 @@
     healthOk: null,
     workerId: '',
     allTasks: [],
+    filtered: [],
     tasks: [],
     filter: '',
+    page: 1,
+    pageSize: PAGE_SIZE,
     selected: null,
     detailTask: null,
+    detailTab: 'overview',
     resolveNote: '',
     resolving: false,
     submitting: false,
@@ -177,11 +182,71 @@
     WOC.renderCounts(state.queue || countsFromTasks());
   }
 
-  function applyFilter() {
-    state.tasks = state.filter
-      ? state.allTasks.filter((task) => task.state === state.filter)
-      : state.allTasks.slice();
+  function sortTasks(list) {
+    return list.slice().sort((a, b) => {
+      const left = b.updatedAt || b.createdAt || 0;
+      const right = a.updatedAt || a.createdAt || 0;
+      if (left !== right) return left - right;
+      return String(b.taskId).localeCompare(String(a.taskId));
+    });
+  }
+
+  function pageCount() {
+    return Math.max(1, Math.ceil(state.filtered.length / state.pageSize));
+  }
+
+  function renderPager() {
+    const foot = WOC.el('tableFoot');
+    if (!foot) return;
+    const total = state.filtered.length;
+    foot.hidden = !state.token || total === 0;
+    if (foot.hidden) return;
+    const pages = pageCount();
+    const start = (state.page - 1) * state.pageSize + 1;
+    const end = Math.min(total, state.page * state.pageSize);
+    const range = WOC.el('pageRange');
+    const now = WOC.el('pageNow');
+    const prev = WOC.el('prevPage');
+    const next = WOC.el('nextPage');
+    if (range) range.textContent = start === end ? `第 ${start} 条` : `第 ${start}–${end} 条`;
+    if (now) now.textContent = `${state.page} / ${pages}`;
+    if (prev) prev.disabled = state.page <= 1;
+    if (next) next.disabled = state.page >= pages;
+  }
+
+  function slicePage() {
+    state.page = Math.min(Math.max(1, state.page), pageCount());
+    const start = (state.page - 1) * state.pageSize;
+    state.tasks = state.filtered.slice(start, start + state.pageSize);
     WOC.renderTasks();
+    renderPager();
+  }
+
+  function applyFilter(resetPage = false) {
+    if (resetPage) state.page = 1;
+    const source = state.filter
+      ? state.allTasks.filter((task) => task.state === state.filter)
+      : state.allTasks;
+    state.filtered = sortTasks(source);
+    slicePage();
+  }
+
+  function setPage(page) {
+    const target = Math.min(Math.max(1, page), pageCount());
+    if (target === state.page) return;
+    state.page = target;
+    slicePage();
+    const wrap = document.querySelector('.table-wrap');
+    if (wrap) wrap.scrollTop = 0;
+  }
+
+  function clearTaskList() {
+    state.allTasks = [];
+    state.filtered = [];
+    state.tasks = [];
+    state.page = 1;
+    WOC.renderTasks();
+    renderPager();
   }
 
   function setFilter(filter) {
@@ -189,16 +254,25 @@
     document.querySelectorAll('#stateTabs .tab').forEach((tab) => {
       tab.classList.toggle('active', (tab.dataset.state || '') === state.filter);
     });
-    applyFilter();
+    applyFilter(true);
   }
 
   function resetDetail() {
     state.selected = null;
     state.detailTask = null;
+    state.detailTab = 'overview';
     state.resolveNote = '';
+    const panel = WOC.el('detailPanel');
+    const title = WOC.el('detailTitle');
+    const tabs = WOC.el('detailTabs');
+    const count = WOC.el('detailEventCount');
     const empty = WOC.el('detailEmpty');
     const content = WOC.el('detailContent');
     const sub = WOC.el('detailSub');
+    if (panel) panel.classList.remove('has-task');
+    if (title) title.textContent = '任务详情';
+    if (tabs) tabs.hidden = true;
+    if (count) count.textContent = '0';
     if (empty) empty.hidden = false;
     if (content) {
       content.hidden = true;
@@ -215,8 +289,7 @@
     state.config = null;
     state.instances = [];
     state.instanceId = '';
-    state.allTasks = [];
-    state.tasks = [];
+    clearTaskList();
     instanceSelect.setDisabled(false);
     instanceSelect.setOptions([], '');
     updateConnection('off');
@@ -296,21 +369,25 @@
       || prev.state !== task.state
       || prev.updatedAt !== task.updatedAt
       || prev.lastStep !== task.lastStep
-      || prev.failReason !== task.failReason;
+      || prev.failReason !== task.failReason
+      || prev.waitCount !== task.waitCount
+      || prev.nextAttemptAt !== task.nextAttemptAt
+      || prev.waitDeadline !== task.waitDeadline
+      || prev.originalFailure !== task.originalFailure
+      || prev.failureStep !== task.failureStep;
     if (changed) loadDetail(task.taskId);
   }
 
   async function loadTasks(silent) {
     if (!state.token) {
-      state.allTasks = [];
-      applyFilter();
+      clearTaskList();
       refreshCounts();
       return;
     }
     try {
-      const data = await api('/tasks?limit=200');
+      const data = await api('/tasks?limit=200&order=desc');
       state.allTasks = Array.isArray(data.tasks) ? data.tasks : [];
-      applyFilter();
+      applyFilter(false);
       refreshCounts();
       maybeReloadDetail();
     } catch (err) {
@@ -341,28 +418,37 @@
 
   function selectTask(taskId) {
     if (!taskId) return;
-    if (state.selected !== taskId) state.resolveNote = '';
+    if (state.selected !== taskId) {
+      state.resolveNote = '';
+      state.detailTab = 'overview';
+    }
     state.selected = taskId;
     state.detailTask = null;
-    WOC.renderTasks();
+    const index = state.filtered.findIndex((task) => task.taskId === taskId);
+    if (index >= 0) state.page = Math.floor(index / state.pageSize) + 1;
+    slicePage();
     const row = Array.from(document.querySelectorAll('#taskBody tr')).find((tr) => tr.dataset.id === taskId);
     if (row) row.scrollIntoView({ block: 'nearest' });
     loadDetail(taskId);
   }
 
-  async function resolveTask(resolution) {
-    if (state.resolving || !state.selected) return;
-    const taskId = state.selected;
+  async function resolveTask(resolution, task = state.detailTask) {
+    if (state.resolving || !task || state.detailTask !== task || task.taskId !== state.selected) return;
+    const taskId = task.taskId;
+    const cancelPending = task.state === 'pending' && resolution === 'cancelled';
+    if (!cancelPending && task.state !== 'manual') return;
     if (resolution === 'cancelled' && !window.confirm('确定取消这条任务？')) return;
     const noteEl = WOC.el('resolveNote');
     const note = noteEl ? noteEl.value.trim() : '';
     state.resolving = true;
     try {
-      await api('/tasks/' + encodeURIComponent(taskId) + '/resolve', {
-        method: 'POST',
-        body: { resolution, note: note || null },
-      });
-      state.resolveNote = '';
+      const path = '/tasks/' + encodeURIComponent(taskId);
+      if (cancelPending) {
+        await api(path + '/cancel', { method: 'POST' });
+      } else {
+        await api(path + '/resolve', { method: 'POST', body: { resolution, note: note || null } });
+      }
+      if (state.selected === taskId) state.resolveNote = '';
       WOC.toast(resolution === 'sent' ? '已确认发送' : resolution === 'not_sent' ? '已确认未发送' : '任务已取消');
       await refreshAll({ silent: true });
       if (state.selected === taskId) loadDetail(taskId);
@@ -377,8 +463,7 @@
     const silent = !!opts.silent;
     await loadHealth();
     if (!state.token) {
-      state.allTasks = [];
-      applyFilter();
+      clearTaskList();
       refreshCounts();
       if (!state.config) updateConnection('off');
       return;
@@ -469,8 +554,7 @@
     state.instances = [];
     state.instanceId = '';
     state.queue = null;
-    state.allTasks = [];
-    state.tasks = [];
+    clearTaskList();
     instanceSelect.setDisabled(false);
     instanceSelect.setOptions([], '');
     updateConnection('off');
@@ -559,6 +643,52 @@
     reader.readAsDataURL(file);
   }
 
+  function renderRecentContacts() {
+    const box = WOC.el('recentContacts');
+    if (!box) return;
+    const seen = new Set();
+    const contacts = [];
+    const tasks = state.allTasks.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    for (const task of tasks) {
+      if (state.instanceId && task.account && task.account !== state.instanceId) continue;
+      const name = (task.contact || '').trim();
+      if (!name) continue;
+      const key = task.contactNorm || name;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      contacts.push(name);
+      if (contacts.length >= 6) break;
+    }
+    box.replaceChildren();
+    if (!contacts.length) {
+      box.hidden = true;
+      return;
+    }
+    const label = document.createElement('span');
+    label.className = 'recent-label';
+    label.textContent = '最近';
+    box.appendChild(label);
+    for (const name of contacts) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'contact-chip';
+      button.textContent = name;
+      button.title = `填入 ${name}`;
+      button.addEventListener('click', () => {
+        const input = WOC.el('contactInput');
+        input.value = name;
+        input.focus();
+        const status = WOC.el('createStatus');
+        if (status && status.textContent === '请填写联系人') {
+          status.textContent = '';
+          status.classList.remove('err');
+        }
+      });
+      box.appendChild(button);
+    }
+    box.hidden = false;
+  }
+
   function resetCreateForm() {
     setKind('text');
     WOC.el('contactInput').value = '';
@@ -566,6 +696,7 @@
     WOC.el('drySwitch').checked = false;
     clearImage();
     instanceSelect.setValue(state.instanceId);
+    renderRecentContacts();
     const status = WOC.el('createStatus');
     if (status) { status.textContent = ''; status.classList.remove('err'); }
   }
@@ -674,6 +805,7 @@
     onChange: (value) => {
       state.instanceId = value;
       if (state.config) updateConnection('ok');
+      if (!WOC.el('createDrawer').hidden) renderRecentContacts();
     },
   });
 
@@ -722,6 +854,14 @@
       const tab = event.target.closest('.tab');
       if (tab) setFilter(tab.dataset.state || '');
     });
+
+    WOC.el('detailTabs').addEventListener('click', (event) => {
+      const tab = event.target.closest('.detail-tab');
+      if (tab) WOC.setDetailTab(tab.dataset.detailTab);
+    });
+
+    WOC.el('prevPage').addEventListener('click', () => setPage(state.page - 1));
+    WOC.el('nextPage').addEventListener('click', () => setPage(state.page + 1));
 
     WOC.el('closeDrawer').addEventListener('click', closeCreate);
     WOC.el('cancelCreate').addEventListener('click', closeCreate);
@@ -803,7 +943,7 @@
     state.auto = readLocal(AUTO_KEY) === '1';
     WOC.el('autoSwitch').checked = state.auto;
     setKind('text');
-    applyFilter();
+    applyFilter(true);
     if (!state.token) {
       updateConnection('off');
       showBanner('尚未连接执行器', '输入 .env 里的 WOC_EXECUTOR_TOKEN 后即可查看与创建任务。');
