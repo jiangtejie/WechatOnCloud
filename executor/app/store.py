@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 import uuid
@@ -26,6 +27,11 @@ class Task:
     state: str
     dry_run: bool
     attempts: int
+    wait_count: int
+    next_attempt_at: int | None
+    wait_deadline: int | None
+    original_failure: str | None
+    failure_step: str | None
     lease_until: int | None
     worker_id: str | None
     last_step: str | None
@@ -72,6 +78,11 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         state=row['state'],
         dry_run=bool(row['dry_run']),
         attempts=row['attempts'],
+        wait_count=row['wait_count'],
+        next_attempt_at=row['next_attempt_at'],
+        wait_deadline=row['wait_deadline'],
+        original_failure=row['original_failure'],
+        failure_step=row['failure_step'],
         lease_until=row['lease_until'],
         worker_id=row['worker_id'],
         last_step=row['last_step'],
@@ -177,7 +188,13 @@ class TaskStore:
         finally:
             conn.close()
 
-    def list_tasks(self, state: str | None = None, account: str | None = None, limit: int = 50) -> list[Task]:
+    def list_tasks(
+        self,
+        state: str | None = None,
+        account: str | None = None,
+        limit: int = 50,
+        order: str = 'asc',
+    ) -> list[Task]:
         limit = min(max(int(limit), 1), 200)
         clauses: list[str] = []
         args: list[Any] = []
@@ -188,10 +205,11 @@ class TaskStore:
             clauses.append('account=?')
             args.append(account)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
+        order_by = 'updated_at DESC, id DESC' if order == 'desc' else 'created_at ASC, id ASC'
         conn = self._conn()
         try:
             rows = conn.execute(
-                f'SELECT * FROM tasks {where} ORDER BY created_at ASC, id ASC LIMIT ?',
+                f'SELECT * FROM tasks {where} ORDER BY {order_by} LIMIT ?',
                 (*args, limit),
             ).fetchall()
             return [_row_to_task(r) for r in rows]
@@ -211,7 +229,8 @@ class TaskStore:
                 raise Conflict(f'只能取消 pending，当前 {row["state"]}')
             now = int(time.time())
             conn.execute(
-                "UPDATE tasks SET state='cancelled', last_step='CANCELLED', updated_at=? WHERE id=?",
+                """UPDATE tasks SET state='cancelled', last_step='CANCELLED', next_attempt_at=NULL,
+                   wait_deadline=NULL, fail_reason=NULL, updated_at=? WHERE id=?""",
                 (now, task_id),
             )
             self._event(conn, task_id, 'CANCELLED')
@@ -224,6 +243,31 @@ class TaskStore:
         assert task is not None
         return task
 
+    def record_step(self, task_id: str, worker_id: str, step: str, detail: str) -> bool:
+        conn = self._conn()
+        try:
+            cur = conn.execute('''INSERT INTO task_events(task_id,step,level,detail,created_at)
+                SELECT id,?,'info',?,? FROM tasks WHERE id=? AND state='running' AND worker_id=?''',
+                (step, detail, int(time.time()), task_id, worker_id))
+            return cur.rowcount == 1
+        finally:
+            conn.close()
+
+    def defer(self, task_id: str, worker_id: str, step: str, reason: str, retry_after: float = 0) -> bool:
+        return self.transition(task_id, worker_id, 'pending', step, reason, retry_after=retry_after)
+
+    def _expire_waits(self, conn: sqlite3.Connection, now: int) -> None:
+        rows = conn.execute("""SELECT id, fail_reason, callback_url FROM tasks
+            WHERE state='pending' AND wait_deadline <= ?""", (now,)).fetchall()
+        for row in rows:
+            reason = f"WAIT_TIMEOUT:{row['fail_reason']}"
+            conn.execute("""UPDATE tasks SET state='manual', failure_step=last_step, last_step='WAIT_TIMEOUT',
+                fail_reason=?, original_failure=?, next_attempt_at=NULL, wait_deadline=NULL, updated_at=?
+                WHERE id=?""", (reason, reason, now, row['id']))
+            self._event(conn, row['id'], 'MANUAL', 'warn', reason)
+            if row['callback_url']:
+                self._enqueue_callback(conn, row['id'], row['callback_url'], 'manual', 'WAIT_TIMEOUT', reason, now)
+
     def lease_next(
         self,
         worker_id: str,
@@ -235,11 +279,13 @@ class TaskStore:
         conn = self._conn()
         try:
             conn.execute('BEGIN IMMEDIATE')
+            self._expire_waits(conn, now)
             row = conn.execute(
                 """SELECT id FROM tasks
                    WHERE state='pending' AND (? IS NULL OR account=?)
+                     AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                    ORDER BY created_at ASC, id ASC LIMIT 1""",
-                (account, account),
+                (account, account, now),
             ).fetchone()
             if not row:
                 conn.execute('COMMIT')
@@ -248,7 +294,7 @@ class TaskStore:
             conn.execute(
                 """UPDATE tasks
                    SET state='running', lease_until=?, worker_id=?, attempts=attempts+1,
-                       last_step='LEASED', updated_at=?
+                       last_step='LEASED', next_attempt_at=NULL, fail_reason=NULL, updated_at=?
                    WHERE id=? AND state='pending'""",
                 (now + lease_seconds, worker_id, now, task_id),
             )
@@ -264,8 +310,8 @@ class TaskStore:
         try:
             cur = conn.execute(
                 """UPDATE tasks SET lease_until=?, updated_at=?
-                   WHERE id=? AND state='running' AND worker_id=?""",
-                (now + lease_seconds, now, task_id, worker_id),
+                   WHERE id=? AND state='running' AND worker_id=? AND lease_until>?""",
+                (now + lease_seconds, now, task_id, worker_id, now),
             )
             return cur.rowcount == 1
         finally:
@@ -278,9 +324,9 @@ class TaskStore:
             conn.execute('BEGIN IMMEDIATE')
             cur = conn.execute(
                 """UPDATE tasks
-                   SET send_attempted=1, last_step='SENDING', updated_at=?
-                   WHERE id=? AND state='running' AND worker_id=?""",
-                (now, task_id, worker_id),
+                   SET send_attempted=1, last_step='SENDING', wait_deadline=NULL, updated_at=?
+                   WHERE id=? AND state='running' AND worker_id=? AND send_attempted=0 AND lease_until>?""",
+                (now, task_id, worker_id, now),
             )
             if cur.rowcount == 1:
                 self._event(conn, task_id, 'SENDING', detail='write-ahead')
@@ -314,6 +360,7 @@ class TaskStore:
         last_step: str,
         fail_reason: str | None = None,
         now: int | None = None,
+        *, retry_after: float | None = None,
     ) -> bool:
         if state not in {'pending', 'verified', 'sent', 'failed', 'manual', 'cancelled'}:
             raise ValueError(f'非法状态 {state}')
@@ -322,20 +369,35 @@ class TaskStore:
         try:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute(
-                'SELECT state, worker_id, send_attempted, callback_url FROM tasks WHERE id=?',
+                '''SELECT state, worker_id, send_attempted, callback_url, last_step,
+                          wait_count, wait_deadline FROM tasks WHERE id=?''',
                 (task_id,),
             ).fetchone()
             if not row or row['state'] != 'running' or row['worker_id'] != worker_id:
                 conn.execute('ROLLBACK')
                 return False
+            next_at = deadline = None
+            if retry_after is not None:
+                if row['send_attempted']:
+                    state, last_step, fail_reason = 'manual', 'SENDING', f'SEND_ATTEMPTED:{fail_reason}'
+                else:
+                    deadline = row['wait_deadline'] or now + 600
+                    delay = (5, 10, 20, 30)[min(row['wait_count'], 3)]
+                    delay = max(delay, math.ceil(min(600, max(0, retry_after))))
+                    next_at = min(deadline, now + delay)
             if row['send_attempted'] and state in {'pending', 'failed'}:
                 conn.execute('ROLLBACK')
                 return False
+            waiting = int(next_at is not None)
             cur = conn.execute(
                 """UPDATE tasks
-                   SET state=?, last_step=?, fail_reason=?, lease_until=NULL, worker_id=NULL, updated_at=?
+                   SET state=?, last_step=?, fail_reason=?, lease_until=NULL, worker_id=NULL, updated_at=?,
+                       attempts=attempts-?, wait_count=wait_count+?, next_attempt_at=?, wait_deadline=?,
+                       original_failure=?, failure_step=?
                    WHERE id=? AND state='running' AND worker_id=?""",
-                (state, last_step, fail_reason, now, task_id, worker_id),
+                (state, last_step, fail_reason, now, waiting, waiting, next_at, deadline,
+                 fail_reason if state == 'manual' else None, row['last_step'] if state == 'manual' else None,
+                 task_id, worker_id),
             )
             if cur.rowcount == 1:
                 self._event(conn, task_id, state.upper(), 'warn' if state == 'manual' else 'info', fail_reason)
@@ -502,8 +564,10 @@ class TaskStore:
                     state, step, reason = 'pending', 'LEASE_EXPIRED', None
                 conn.execute(
                     """UPDATE tasks SET state=?, last_step=?, fail_reason=?, lease_until=NULL,
-                       worker_id=NULL, updated_at=? WHERE id=?""",
-                    (state, step, reason, now, row['id']),
+                       worker_id=NULL, updated_at=?, original_failure=?,
+                       failure_step=CASE WHEN ?='manual' THEN last_step END,
+                       wait_deadline=CASE WHEN ?='pending' THEN wait_deadline END WHERE id=?""",
+                    (state, step, reason, now, reason, state, state, row['id']),
                 )
                 self._event(conn, row['id'], state.upper(), 'warn' if state == 'manual' else 'info', reason)
                 if state == 'manual' and row['callback_url']:

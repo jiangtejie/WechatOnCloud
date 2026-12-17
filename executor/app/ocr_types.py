@@ -39,7 +39,10 @@ class OcrRegions:
     # 右侧 0.82 之后是窗口按钮/图标，不能进标题 OCR，否则会被误识别成标题的一部分。
     title: NormalizedRect = NormalizedRect(0.44, 0.04, 0.82, 0.12)
     search_results: NormalizedRect = NormalizedRect(0.00, 0.06, 0.48, 0.60)
-    messages: NormalizedRect = NormalizedRect(0.42, 0.08, 1.00, 0.90)
+    messages: NormalizedRect = NormalizedRect(0.42, 0.12, 1.00, 0.75)
+    input: NormalizedRect = NormalizedRect(0.45, 0.82, 0.98, 0.93)
+    title_line: NormalizedRect = NormalizedRect(0.44, 0.04, 0.82, 0.105)
+    outgoing: NormalizedRect = NormalizedRect(0.55, 0.12, 0.955, 0.75)
     modal: NormalizedRect = NormalizedRect(0.25, 0.30, 0.80, 0.70)
 
 

@@ -21,7 +21,10 @@ class RapidOcrEngine:
         self._engine = engine
         self._lock = threading.Lock()
 
-    def recognize_region(self, png: bytes, rect: NormalizedRect) -> list[OcrItem]:
+    def recognize_title_enhanced(self, png: bytes) -> list[OcrItem]:
+        return self.recognize_region(png, DEFAULT_REGIONS.title_line, scale=2)
+
+    def recognize_region(self, png: bytes, rect: NormalizedRect, scale: int = 1) -> list[OcrItem]:
         import cv2
         import numpy as np
 
@@ -31,12 +34,15 @@ class RapidOcrEngine:
         height, width = arr.shape[:2]
         x1, y1, x2, y2 = rect.to_pixels(width, height)
         crop = arr[y1:y2, x1:x2]
+        if scale != 1:
+            gray = cv2.equalizeHist(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))
+            crop = cv2.resize(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), None, fx=scale, fy=scale)
         with self._lock:
             result, _ = self._engine(crop)
         items: list[OcrItem] = []
         for box, text, score in result or []:
-            xs = [float(p[0]) for p in box]
-            ys = [float(p[1]) for p in box]
+            xs = [float(p[0]) / scale for p in box]
+            ys = [float(p[1]) / scale for p in box]
             items.append(
                 OcrItem(
                     text=str(text),

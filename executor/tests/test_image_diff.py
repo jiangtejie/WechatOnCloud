@@ -12,6 +12,19 @@ def png(arr):
     return buf.tobytes()
 
 
+def test_enhanced_crop_excludes_clock_and_maps_coordinates():
+    from app.ocr import RapidOcrEngine
+    frame = np.zeros((768, 1360, 3), np.uint8)
+    frame[84:, :] = 255
+
+    def engine(crop):
+        assert crop.max() == 0 and crop.shape[1] > 900
+        return [([(10, 10), (50, 40)], '农夫三拳', .99)], None
+
+    title, = RapidOcrEngine(engine).recognize_title_enhanced(png(frame))
+    assert title.x2 - title.x1 == 20 and 30 <= title.y1 < 60
+
+
 def test_region_changed_detects_bubble():
     before = np.zeros((600, 600, 3), np.uint8)
     after = before.copy()

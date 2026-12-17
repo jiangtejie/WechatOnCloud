@@ -71,7 +71,7 @@ def match_contact(
     aliases: tuple[str, ...] = (),
     allow_sections: tuple[str, ...] = ACTIONABLE_SECTIONS,
 ) -> ContactMatch:
-    targets = {normalize_contact(expected), *(normalize_contact(a) for a in aliases)}
+    targets = {expected, *aliases}
     current: str | None = None
     candidates: list[ContactMatch] = []
     for item in sorted(items, key=lambda i: (i.y1, i.x1)):
@@ -81,11 +81,8 @@ def match_contact(
             continue
         if current not in allow_sections:
             continue
-        cleaned = clean_row_text(item.text)
-        if not cleaned:
-            continue
-        if normalize_contact(cleaned) in targets:
-            candidates.append(ContactMatch(cleaned, item.score, current, item))
+        if item.text in targets:
+            candidates.append(ContactMatch(item.text, item.score, current, item))
     if not candidates:
         raise ContactNotFound(expected)
     if len(candidates) > 1:
@@ -99,24 +96,24 @@ def verify_title(
     aliases: tuple[str, ...] = (),
     min_score: float = 0.95,
 ) -> str:
-    usable = [i for i in items if i.score >= min_score]
-    if not usable:
-        best = max((i.score for i in items), default=0.0)
-        raise LowConfidence(best)
-    actual = ''.join(clean_row_text(i.text) for i in sorted(usable, key=lambda i: (i.y1, i.x1)))
-    targets = {normalize_contact(expected), *(normalize_contact(a) for a in aliases)}
-    if normalize_contact(actual) not in targets:
+    if not items or not all(i.score >= min_score for i in items):
+        raise LowConfidence(min((i.score for i in items), default=0.0))
+    actual = ''.join(i.text for i in sorted(items, key=lambda i: (i.x1, i.y1)))
+    if actual not in {expected, *aliases}:
         raise TitleMismatch(actual)
     return actual
 
 
 def outgoing_text(items: list[OcrItem], width: int, gap: int = 40) -> str:
     """取右侧最底部一条气泡的文本，用于发送后复核。按纵向空隙分组，避免拼进上一条消息。"""
+    groups = outgoing_groups(items, width, gap)
+    return ''.join(i.text for i in groups[-1]) if groups else ''
+
+
+def outgoing_groups(items: list[OcrItem], width: int, gap: int = 12) -> list[list[OcrItem]]:
     if width <= 0:
-        return ''
+        return []
     right = sorted((i for i in items if i.x1 >= width * 0.55), key=lambda i: (i.y1, i.x1))
-    if not right:
-        return ''
     groups: list[list[OcrItem]] = []
     current: list[OcrItem] = []
     bottom = 0
@@ -128,8 +125,32 @@ def outgoing_text(items: list[OcrItem], width: int, gap: int = 40) -> str:
         bottom = max(bottom, item.y2)
     if current:
         groups.append(current)
-    last = groups[-1]
-    return ''.join(clean_row_text(i.text) for i in sorted(last, key=lambda i: (i.y1, i.x1)))
+    return groups
+
+
+def new_outgoing(before, after, width: int, expected: str) -> list[OcrItem]:
+    groups = outgoing_groups(after, width)
+    if not groups or not all(i.score >= .95 for i in groups[-1]):
+        return []
+    if not matches_lines(groups[-1], expected):
+        return []
+    old = sum(matches_lines(group, expected) for group in outgoing_groups(before, width))
+    new = sum(matches_lines(group, expected) for group in groups)
+    return groups[-1] if new > old else []
+
+
+def matches_lines(items: list[OcrItem], expected: str) -> bool:
+    ordered = sorted(items, key=lambda i: (i.y1, i.x1))
+    if '\n' not in expected and '\r' not in expected:
+        return ''.join(i.text for i in ordered) == expected
+    lines = []
+    bottom = -1
+    for item in ordered:
+        if item.y1 >= bottom:
+            lines.append('')
+        lines[-1] += item.text
+        bottom = max(bottom, item.y2)
+    return '\n'.join(lines) == expected.replace('\r\n', '\n').replace('\r', '\n')
 
 
 def right_text(items: list[OcrItem], width: int) -> str:

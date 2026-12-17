@@ -66,5 +66,19 @@ def init_db(path: Path | str) -> None:
     conn = connect(path)
     try:
         conn.executescript(SCHEMA)
+        conn.execute('BEGIN IMMEDIATE')
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(tasks)')}
+        if 'wait_count' not in columns:
+            for definition in ('wait_count INTEGER NOT NULL DEFAULT 0', 'next_attempt_at INTEGER',
+                               'wait_deadline INTEGER', 'original_failure TEXT', 'failure_step TEXT'):
+                conn.execute(f'ALTER TABLE tasks ADD COLUMN {definition}')
+            conn.execute('''UPDATE tasks SET
+                original_failure=(SELECT detail FROM task_events WHERE task_id=tasks.id
+                                  AND step='MANUAL' ORDER BY id DESC LIMIT 1),
+                failure_step=(SELECT step FROM task_events WHERE task_id=tasks.id
+                              AND step IN ('LEASED','PREFLIGHT','SEARCHING','PICKING','VERIFIED','SENDING')
+                              ORDER BY id DESC LIMIT 1)
+                WHERE state='manual' OR last_step IN ('MANUAL_NOT_SENT','MANUAL_CANCELLED','MANUAL_RESOLVED_SENT')''')
+        conn.execute('COMMIT')
     finally:
         conn.close()

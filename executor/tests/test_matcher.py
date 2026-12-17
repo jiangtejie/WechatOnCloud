@@ -71,6 +71,14 @@ def test_verify_title_exact_alias_and_failure():
         verify_title([item('文件传输助手', 1.0, 653, 47)], '农夫三拳')
 
 
+@pytest.mark.parametrize('extra', ['12:14', '分店'])
+def test_title_never_discards_suffix(extra):
+    with pytest.raises((TitleMismatch, LowConfidence)):
+        verify_title([item('农夫三拳', .99, 653, 47), item(extra, .5, 740, 47)], '农夫三拳')
+    with pytest.raises(TitleMismatch):
+        verify_title([item('农夫三拳' + extra, .99, 653, 47)], '农夫三拳')
+
+
 def test_verify_title_low_confidence():
     with pytest.raises(LowConfidence):
         verify_title([item('农夫三拳', 0.90, 653, 47)], '农夫三拳')

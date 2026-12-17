@@ -14,11 +14,12 @@ from .matcher import (
     LowConfidence,
     TitleMismatch,
     match_contact,
+    matches_lines,
     normalize_contact,
-    right_text,
+    new_outgoing,
     verify_title,
 )
-from .image_diff import region_changed
+from .image_diff import failure_marker, image_matches, input_empty, region_changed
 from .modal import DangerousModal, ModalGuard
 from .ocr_types import DEFAULT_REGIONS, NormalizedRect
 from .panel import (
@@ -137,7 +138,7 @@ class Runner:
         except HumanViewerActive as exc:
             self._defer(task, 'HUMAN_OCCUPIED', str(exc))
         except RateLimited as exc:
-            self._defer(task, 'RATE_LIMITED', str(exc))
+            self._defer(task, 'RATE_LIMITED', str(exc), exc.retry_after)
         except InstanceNotRunning as exc:
             self._defer(task, 'INSTANCE_OFFLINE', str(exc))
         except SendUncertain as exc:
@@ -185,83 +186,73 @@ class Runner:
             self._send_image(task, heartbeat)
 
     def _search_and_open(self, task: Task, heartbeat: Heartbeat) -> None:
-        self.panel.key('ctrl+f')
-        time.sleep(self.config.step_delay * 0.5)
-        self.panel.key('ctrl+a')
-        self.panel.key('BackSpace')
-        self.panel.type_text(task.contact)
-
-        match = None
-        frame: ScreenFrame | None = None
-        for _ in range(max(1, self.config.search_attempts)):
-            if heartbeat.lost.is_set():
-                raise PreflightError('LEASE_LOST')
+        for attempt in range(max(1, self.config.search_attempts)):
+            self._require_lease(heartbeat)
+            if attempt:
+                self.store.record_step(task.id, self.worker_id, 'SEARCH_RETRY', f'attempt={attempt + 1}')
+            self.panel.key('ctrl+f')
+            time.sleep(self.config.step_delay * .5)
+            self._require_lease(heartbeat)
+            self.panel.key('ctrl+a')
+            self.panel.key('BackSpace')
+            self.panel.type_text(task.contact)
             time.sleep(self.config.step_delay)
-            frame = self._screen(task)
-            self._check_resolution(frame)
-            self._guard(frame)
+            frame = self._checked_frame(task, heartbeat)
             data = self.ocr.recognize_title_search(frame.png)
             try:
                 match = match_contact(data['search_results'], task.contact)
-                break
             except ContactNotFound:
-                match = None
                 continue
-        if match is None or frame is None:
-            raise ContactNotFound(task.contact)
+            if not match.score >= .95:
+                raise LowConfidence(match.score)
+            break
+        else:
+            raise ContactNotFound('CONTACT_NOT_FOUND')
         self._step(task, 'PICKING')
-        width = frame.width or self.config.resolution[0]
-        height = frame.height or self.config.resolution[1]
+        width, height = self.config.resolution
         x, y = match.click_point
+        self._require_lease(heartbeat)
         self.panel.click(x / width, y / height)
+        for _ in range(2):
+            time.sleep(self.config.title_delay)
+            self._checked_frame(task, heartbeat, verify=True)
 
-        time.sleep(self.config.title_delay)
-        title_frame = self._screen(task)
-        self._check_resolution(title_frame)
-        self._guard(title_frame)
-        data = self.ocr.recognize_title_search(title_frame.png)
-        verify_title(data['title'], task.contact, min_score=0.95)
+    @staticmethod
+    def _require_lease(heartbeat: Heartbeat) -> None:
+        if heartbeat.lost.is_set():
+            raise PreflightError('LEASE_LOST')
+
+    def _checked_frame(self, task: Task, heartbeat: Heartbeat, *, verify=False) -> ScreenFrame:
+        self._require_lease(heartbeat)
+        frame = self._screen(task)
+        self._check_resolution(frame)
+        self._guard(frame)
+        if verify:
+            items = self.ocr.recognize_title_search(frame.png)['title']
+            try:
+                verify_title(items, task.contact)
+            except (TitleMismatch, LowConfidence):
+                enhanced = getattr(self.ocr, 'recognize_title_enhanced', None)
+                if not enhanced:
+                    raise PreflightError('TITLE_UNVERIFIED') from None
+                items = enhanced(frame.png)
+                try:
+                    verify_title(items, task.contact)
+                except (TitleMismatch, LowConfidence):
+                    raise PreflightError('TITLE_UNVERIFIED') from None
+                score = min(i.score for i in items)
+                self.store.record_step(task.id, self.worker_id, 'TITLE_RECOVERED', f'crop=2x score={score:.3f}')
+        return frame
 
     def _send_text(self, task: Task, heartbeat: Heartbeat) -> None:
         text = task.payload.get('text')
         if not isinstance(text, str) or not text:
             raise PreflightError('TEXT_PAYLOAD_MISSING')
-        if heartbeat.lost.is_set():
-            raise PreflightError('LEASE_LOST')
-
-        # 聚焦消息输入框；先安一枪模态守卫，再写前日志。
-        self.panel.click(0.66, 0.88)
-        time.sleep(self.config.step_delay * 0.3)
-        send_frame = self._screen(task)
-        self._check_resolution(send_frame)
-        self._guard(send_frame)
-        before_messages = self.ocr.recognize_messages(send_frame.png)
-        if not self.store.mark_sending(task.id, self.worker_id):
-            raise PreflightError('LEASE_LOST_BEFORE_SEND')
-
-        if len(text) <= 500:
-            self.panel.type_text(text)
-        else:
-            self.panel.paste_text(text)
-        time.sleep(0.3)
-        post_paste = self._screen(task)
-        self._check_resolution(post_paste)
-        self._guard(post_paste)
-        if heartbeat.lost.is_set():
-            raise SendUncertain('lease lost after send_attempted')
-        self.panel.key('Enter')
-        time.sleep(self.config.send_delay)
-
-        verify_frame = self._screen(task)
-        self._check_resolution(verify_frame)
-        width = verify_frame.width or self.config.resolution[0]
-        after_messages = self.ocr.recognize_messages(verify_frame.png)
         expected = normalize_contact(text)
-        before_text = normalize_contact(right_text(before_messages, width))
-        after_text = normalize_contact(right_text(after_messages, width))
-        if expected not in after_text or expected in before_text:
-            raise SendUncertain(after_text)
-        self.store.transition(task.id, self.worker_id, 'sent', 'SENT')
+        if not expected:
+            raise PreflightError('TEXT_PAYLOAD_EMPTY')
+        write = self.panel.type_text if len(text) <= 500 and '\n' not in text and '\r' not in text else self.panel.paste_text
+        self._send_once(task, heartbeat, lambda: write(text), text)
 
     def _send_image(self, task: Task, heartbeat: Heartbeat) -> None:
         mime = task.payload.get('mime')
@@ -274,37 +265,70 @@ class Runner:
             raise PreflightError('IMAGE_BASE64_INVALID') from exc
         if not (1 <= len(raw) <= 1_000_000):
             raise PreflightError('IMAGE_TOO_LARGE')
-        if heartbeat.lost.is_set():
-            raise PreflightError('LEASE_LOST')
+        self._send_once(task, heartbeat, lambda: self.panel.paste_image(b64, mime), raw)
 
+    def _blank_input(self, png: bytes) -> bool:
+        return input_empty(png) and not self.ocr.recognize_region(png, DEFAULT_REGIONS.input)
+
+    def _send_once(self, task: Task, heartbeat: Heartbeat, write: Callable, payload: str | bytes) -> None:
+        self._require_lease(heartbeat)
+        if task.send_attempted:
+            raise SendUncertain('already attempted')
         self.panel.click(0.66, 0.88)
-        time.sleep(self.config.step_delay * 0.3)
-        before = self._screen(task)
-        self._check_resolution(before)
-        self._guard(before)
+        time.sleep(self.config.step_delay * .3)
+        before = self._checked_frame(task, heartbeat, verify=True)
+        if not self._blank_input(before.png):
+            raise PreflightError('DRAFT_PRESENT')
+        self._require_lease(heartbeat)
         if not self.store.mark_sending(task.id, self.worker_id):
             raise PreflightError('LEASE_LOST_BEFORE_SEND')
-        self.panel.paste_image(b64, mime)
-        time.sleep(0.3)
-        post_paste = self._screen(task)
-        self._check_resolution(post_paste)
-        self._guard(post_paste)
-        if heartbeat.lost.is_set():
-            raise SendUncertain('lease lost after send_attempted')
-        self.panel.key('Enter')
-        time.sleep(self.config.send_delay)
-
-        after = self._screen(task)
-        if (after.width, after.height) != (before.width, before.height):
-            raise SendUncertain('resolution changed during image send')
-        changed = self.image_verifier(before.png, after.png, DEFAULT_REGIONS.messages)
-        if not changed:
-            time.sleep(0.8)
-            after = self._screen(task)
-            changed = self.image_verifier(before.png, after.png, DEFAULT_REGIONS.messages)
-        if not changed:
-            raise SendUncertain('image bubble not detected')
+        write()
+        time.sleep(min(.3, self.config.step_delay))
+        preview = self._checked_frame(task, heartbeat, verify=True).png
+        if isinstance(payload, str):
+            items = self.ocr.recognize_region(preview, DEFAULT_REGIONS.input)
+            if not matches_lines(items, payload) or not all(i.score >= .95 for i in items) or input_empty(preview):
+                raise PreflightError('TEXT_INPUT_UNVERIFIED')
+        elif not image_matches(preview, payload, DEFAULT_REGIONS.input):
+            raise PreflightError('IMAGE_INPUT_UNVERIFIED')
+        baseline = self.ocr.recognize_messages(preview)
+        self._require_lease(heartbeat)
+        try:
+            self.panel.key('Enter')
+            self._observe_send(task, heartbeat, preview, baseline, payload)
+        except Exception as exc:
+            # Enter 可能已生效；包括弹窗、限流、断连在内均不得再操作或重新排队。
+            raise SendUncertain('unconfirmed') from exc
         self.store.transition(task.id, self.worker_id, 'sent', 'SENT')
+
+    def _observe_send(self, task, heartbeat, preview, baseline, payload) -> None:
+        deadline = time.monotonic() + 12
+        stable = 0
+        width, height = self.config.resolution
+        rect = DEFAULT_REGIONS.outgoing
+        if isinstance(payload, bytes) and image_matches(preview, payload, rect, anywhere=True):
+            raise SendUncertain('matching image already visible')
+        for index in range(5):
+            delay = self.config.send_delay if not index else min(.8, self.config.step_delay)
+            if time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
+            png = self._checked_frame(task, heartbeat, verify=True).png
+            messages = self.ocr.recognize_messages(png)
+            if failure_marker(png) or any('发送失败' in i.text or '重新发送' in i.text for i in messages):
+                raise SendUncertain('failure marker')
+            if isinstance(payload, str):
+                group = new_outgoing(baseline, messages, width, payload)
+                confirmed = bool(group) and region_changed(preview, png, NormalizedRect(
+                    min(i.x1 for i in group) / width, min(i.y1 for i in group) / height,
+                    max(i.x2 for i in group) / width, max(i.y2 for i in group) / height))
+            else:
+                confirmed = self.image_verifier(preview, png, rect) and image_matches(png, payload, rect)
+            stable = stable + 1 if confirmed and self._blank_input(png) else 0
+            self._require_lease(heartbeat)
+            if stable >= 2 and time.monotonic() < deadline:
+                return
+        raise SendUncertain('insufficient evidence')
 
     def _check_resolution(self, frame: ScreenFrame) -> None:
         if frame.width and frame.height and (frame.width, frame.height) != self.config.resolution:
@@ -331,8 +355,8 @@ class Runner:
         if not self.store.transition(task.id, self.worker_id, 'manual', step, reason):
             log.warning('task %s 转 manual 失败', task.id)
 
-    def _defer(self, task: Task, step: str, reason: str) -> None:
-        self._retry_or_manual(task, step, reason)
+    def _defer(self, task: Task, step: str, reason: str, retry_after: float = 0) -> None:
+        self.store.defer(task.id, self.worker_id, step, reason, retry_after)
 
     def _retry_or_manual(self, task: Task, step: str, reason: str) -> None:
         current = self.store.get_task(task.id)

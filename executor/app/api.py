@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hmac
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -29,6 +29,11 @@ def _serialize(task: Task, include_payload: bool = True) -> dict[str, Any]:
         'state': task.state,
         'dryRun': task.dry_run,
         'attempts': task.attempts,
+        'waitCount': task.wait_count,
+        'nextAttemptAt': task.next_attempt_at,
+        'waitDeadline': task.wait_deadline,
+        'originalFailure': task.original_failure,
+        'failureStep': task.failure_step,
         'leaseUntil': task.lease_until,
         'workerId': task.worker_id,
         'lastStep': task.last_step,
@@ -119,6 +124,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         state: str | None = Query(default=None),
         account: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=200),
+        order: Literal['asc', 'desc'] = Query(default='asc'),
     ) -> dict[str, Any]:
         allowed = {'pending', 'running', 'verified', 'sent', 'failed', 'manual', 'cancelled'}
         if state and state not in allowed:
@@ -126,7 +132,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {
             'tasks': [
                 _serialize(t, include_payload=False)
-                for t in store.list_tasks(state=state, account=account, limit=limit)
+                for t in store.list_tasks(state=state, account=account, limit=limit, order=order)
             ]
         }
 

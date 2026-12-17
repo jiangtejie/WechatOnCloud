@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import sqlite3
 
 from fastapi.testclient import TestClient
 
@@ -43,6 +44,31 @@ def test_create_get_list_cancel(client: TestClient):
     assert cancelled.status_code == 200
     assert cancelled.json()['state'] == 'cancelled'
     assert client.post(f'/tasks/{task_id}/cancel', headers=AUTH).status_code == 409
+
+
+def test_list_desc_by_updated_at(client: TestClient, tmp_path):
+    base = {
+        'account': '6072695e63',
+        'contact': '农夫三拳',
+        'kind': 'text',
+        'payload': {'text': '你好'},
+    }
+    ids = []
+    for key in ('desc-1', 'desc-2'):
+        created = client.post('/tasks', json={**base, 'idempotencyKey': key}, headers=AUTH)
+        assert created.status_code == 202
+        ids.append(created.json()['taskId'])
+    conn = sqlite3.connect(tmp_path / 'tasks.db')
+    try:
+        conn.execute('UPDATE tasks SET updated_at=200 WHERE id=?', (ids[0],))
+        conn.execute('UPDATE tasks SET updated_at=100 WHERE id=?', (ids[1],))
+        conn.commit()
+    finally:
+        conn.close()
+    listed = client.get('/tasks?order=desc&limit=1', headers=AUTH)
+    assert listed.status_code == 200
+    assert [t['taskId'] for t in listed.json()['tasks']] == [ids[0]]
+    assert client.get('/tasks?order=bad', headers=AUTH).status_code == 422
 
 
 def test_invalid_payloads(client: TestClient):
